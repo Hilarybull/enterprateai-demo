@@ -89,7 +89,7 @@ def test_settings_show_each_items_cost_the_cap_and_what_has_been_used(monkeypatc
             policy = client.get("/businesses/A/agent/policy").json()
             costs = {e["key"]: e["credits"] for e in policy["events"] if e["key"]}
             assert costs["quote_accepted"] == "2 credits for the invoice draft, 2 when it is sent" and costs["rfq_arrives"] == "2 credits to prepare the quotation, 2 when it is sent"
-            assert costs["funding_pack_draft"] == costs["price_test"] == "2 credits" and all(costs.values())      # A5: the price list, not "Free"
+            assert costs["funding_pack_draft"].startswith("60 credits") and costs["price_test"] == "2 credits" and all(costs.values())      # A5: the price list, not "Free"
             assert policy["automatic_budget"] == {"cap": 50, "used": 0, "spent": 0, "held": 0, "left": 50, "paused": False}
             saved = client.put("/businesses/A/agent/policy", json={"automation_credit_cap": 120}).json()["policy"]
             assert saved["automation"]["monthly_credit_cap"] == 120 and saved["automation"]["auto_start"] is True

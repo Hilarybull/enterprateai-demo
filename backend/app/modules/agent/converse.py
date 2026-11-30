@@ -35,6 +35,7 @@ _MANNER = (
     "more help. Let them change topic, interrupt or come back to something unfinished. Match their tone and length: short for "
     "simple messages, more only when asked. Plain, warm and natural, with contractions; never start with Certainly, Absolutely, "
     "Great question or I understand; no artificial enthusiasm, no repeating their words back, no lists unless asked, no dashes. "
+    "Use plain, short action labels for all recommendations, such as Check my prices, Find suppliers and Find more customers. Explain the benefit in the reply rather than putting a long instruction on a button. Avoid jargon such as acquisition, issued, procurement and eligibility gaps. "
     "When they're frustrated, acknowledge it and help. Be honest: never invent facts, figures or results, never say something was "
     "done unless it was, and say plainly when you don't know. Disagree respectfully when they're wrong.\n")
 
@@ -168,6 +169,20 @@ async def paid_reply(orch, user: dict, call):
     from app.modules.agent.services import InsufficientCredits
     if getattr(getattr(orch, "rt", None), "meter", None) is None or _REPLY_CHARGED.get():
         return await call()      # no meter here (a stand-in in tests), or this reply is already charged: one reply, one charge
+    from app.modules.agent.reply_billing import scope, hold
+    if scope() is not None:
+        try:
+            await hold(orch,user,CHAT_FEATURE)
+        except InsufficientCredits as exc:
+            raise OutOfCredits(int(exc.required or 2),int(exc.available or 0)) from exc
+        token=_REPLY_CHARGED.set(True)
+        try:
+            result=await call()
+            if not str(getattr(result,"text","") or "").strip():
+                raise RuntimeError("no reply written")
+            return result
+        finally:
+            _REPLY_CHARGED.reset(token)
     try:
         async with orch.rt.meter.charge(user["id"], CHAT_FEATURE, key=f"chat:{secrets.token_hex(8)}"):
             token = _REPLY_CHARGED.set(True)      # a module the reply calls on (the funding chat) never charges it again
@@ -1089,7 +1104,8 @@ def cards_for(got: dict, first: bool, has_case: bool, case_id: str | None, befor
     # recommendation card comes only after a paid result's drafts are accepted (the owner, 31 Oct)
     want = (["records", "result"] if first and not asked else []) + asked
     if "adopted" in (got.get("_done") or []):
-        want.append("next")      # drafts accepted: what to do next, as the mockups end
+        want = [kind for kind in want if kind != "result"]
+        want.append("next")      # one readiness summary after adopting drafts
     # Approvals waiting show only when asked for (the owner, 29 Oct: an invoice to Malachy under the launch plan's next steps)
     out =[{"type": k, "case_id": case_id, **({"score": round(after)} if k in {"result", "next"} and isinstance(after, (int, float)) else {})}
           for k in dict.fromkeys(want) if k != "approvals" or approvals]
@@ -1203,7 +1219,9 @@ async def _said(orch, user: dict, business_id: str, text: str, say: str, actions
         await orch.rt.business.mutate(business_id, _keep)
     except Exception:      # noqa: BLE001
         logger.info("funding conversation not kept for %s", business_id, exc_info=True)
-    return {"kind": "answer", "message": say, "actions": actions, "conversational": True, **({"cards": cards} if cards else {})}
+    return {"kind": "answer", "message": say, "actions": actions, "conversational": True,
+            **({"credit_free": True} if pending is not None or any(card.get("type") in ("choose", "progress") for card in cards) else {}),
+            **({"cards": cards} if cards else {})}
 
 
 async def _session_for(orch, user: dict, business_id: str, case: dict, topic: str, now: datetime) -> str | None:
@@ -1334,7 +1352,8 @@ async def _ask_do_all(orch, user: dict, business_id: str, case: dict, data: dict
             if only == OPTIONS_ONLY else None) or ("I'll research " + (", ".join(topics[:-1]) + " and " + topics[-1] if len(topics) > 1 else topics[0]) + f" for your {'plan' if topic == 'launch' else 'case'}, and draft what I can."
             if topics else f"I'll research what your {'plan' if topic == 'launch' else 'case'} still needs and draft what I can.")
     price = int(quote.get("max") or quote.get("cost") or 0)
-    if go_now:      # pressed on the offer that said its price: started, never asked again (the owner, 1 Nov: "why ask twice?")
+    if go_now or (price == 0 and (quote.get("max") == 0 or quote.get("cost") == 0)):
+        # An included/free task needs no second consent after the user asks for it.
         return await _start_do_all(orch, user, business_id, case, {"session": sid, "price": price, **({"only": only} if only else {}), **({"fresh": True} if fresh else {})}, text, now, topic=topic, keep=keep)
     fixed = quote.get("variable") is False
     cost = ((f" It costs {price} credits." if fixed else f" Up to {price} credits, and you only pay for what I find.")

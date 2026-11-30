@@ -22,3 +22,25 @@ for (const width of [1280, 768, 390]) {
     expect(size.scroll).toBeLessThanOrEqual(size.view);
   });
 }
+
+
+test("failed business context is unavailable rather than empty and recovers in place", async ({ page }) => {
+  await stubApi(page, { runs });
+  let unavailable = true;
+  await page.route("http://api.test/businesses/A/agent/assistant-context**", async route => {
+    if (unavailable) return route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({detail:"Database unavailable"})});
+    return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({business:{name:"Altmosphere Consulting",location:"Leeds, United Kingdom"},revenue:{all_time:1000,currency:"GBP"},activity:[{kind:"invoice",title:"Invoice paid",at:now}]})});
+  });
+  await page.goto("/agent");
+  const workspace = page.locator('[data-side="workspace"]');
+  await expect(workspace.getByRole("button",{name:"Retry business details"})).toBeVisible();
+  await expect(workspace).toContainText("Unavailable");
+  await expect(workspace).not.toContainText("Not set");
+  await expect(page.locator('[data-side="activity"]')).not.toContainText("Nothing yet.");
+  unavailable = false;
+  await workspace.getByRole("button",{name:"Retry business details"}).click();
+  await expect(workspace).toContainText("Leeds, United Kingdom");
+  await expect(workspace.locator('[data-revenue-all-time]')).toContainText("1,000");
+  await expect(page.locator('[data-side="activity"]')).toContainText("Invoice paid");
+  await expect(workspace.getByRole("button",{name:"Retry business details"})).toHaveCount(0);
+});

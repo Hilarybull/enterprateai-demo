@@ -146,7 +146,7 @@ async def _items(ctx, text: str) -> tuple[list[dict], list[dict], list[dict]]:
     if isinstance(given, list) and given:
         for it in given:
             qty = float(it.get("quantity") or 0)
-            p = by_id.get(str(it.get("product_id") or ""))
+            p = by_id.get(str(it.get("product_id") or "")) or intent.catalogue_item_named(it.get("name"),products)
             name = str(it.get("name") or (p or {}).get("name") or "").strip()
             typed = it.get("unit_price")
             if typed in (None, "") and not (p or {}).get("unit_price"):
@@ -156,7 +156,10 @@ async def _items(ctx, text: str) -> tuple[list[dict], list[dict], list[dict]]:
                 continue
             listed = bool(p) and abs(price - float(p["unit_price"])) < 0.005
             priced.append({"product_id": (p or {}).get("id"), "name": name, "quantity": int(qty) if qty.is_integer() else qty, "unit_price": price,
-                           "unit_cost": (p or {}).get("unit_cost", 0), "price_source": "catalogue" if listed else "user_confirmed"})
+                           "unit_cost": it.get("unit_cost") if it.get("unit_cost") not in (None,"") else (p or {}).get("unit_cost", 0),
+                           "cost_known":it.get("unit_cost") not in (None,"") or (p or {}).get("cost_known",False),
+                           **{key:it.get(key) or (p or {}).get(key) for key in ("vendor_id","supplier_due_date","supplier_link")},
+                           "price_source": "catalogue" if listed else "user_confirmed"})
         return priced, [], products
     found = intent.match_items(text, products) if text else []
     suggested = []
@@ -164,7 +167,8 @@ async def _items(ctx, text: str) -> tuple[list[dict], list[dict], list[dict]]:
         p = by_id.get(str(m["product_id"]))
         if p and p["unit_price"] > 0:
             priced.append({"product_id": p["id"], "name": p["name"], "quantity": m["quantity"], "unit_price": p["unit_price"],
-                           "unit_cost": p["unit_cost"], "price_source": "catalogue"})
+                           "unit_cost": p["unit_cost"], "cost_known":p.get("cost_known",False),
+                           **{key:p.get(key) for key in ("vendor_id","supplier_due_date","supplier_link")},"price_source": "catalogue"})
         suggested.append({"product_id": m["product_id"], "name": m["name"], "quantity": m["quantity"], "unit_price": (p or {}).get("unit_price") or ""})
     if any(not by_id.get(str(m["product_id"]), {}).get("unit_price") for m in found):
         priced = []      # something named has no price on record: the owner sets it in the form
@@ -217,6 +221,10 @@ async def invoice_details(ctx):
     if not customer or not (valid_email(customer.get("email")) or later) or not priced or vat is None:
         fields = await _invoice_form(ctx, text, quotes if not ctx.answers else [], data)
         return WaitForInput("What should this invoice include?" if any(f["key"] == "items" for f in fields) else "Who is this invoice for?", fields)
+    from app.modules.agent.sales_costs import cost_fields
+    costs=cost_fields(priced,data,ctx.answers)
+    if costs:
+        return WaitForInput("What are the direct costs and supplier details for these invoice items?",costs)
     extras: dict = {}
     given = ctx.answers.get("discount")
     if isinstance(given, dict) and float(given.get("value") or 0) > 0:
@@ -500,9 +508,9 @@ async def _named_draft_payment(ctx, data: dict, draft: dict, today: str):
     if not choice:
         return WaitForInput(drafts_said([draft]) + " Did you hand it over yourself?", [
             {"key": "draft_choice", "label": "What should happen", "question": "What should happen?", "type": "choice", "required": True,
-             "options": [{"value": "issued_paid", "label": "I handed it over: mark it issued and record the payment"},
-                         {"value": "issued", "label": "I handed it over: mark it issued, not paid yet"},
-                         {"value": "approve", "label": "Not yet: I'll approve and send it"}]}])
+             "options": [{"value": "issued_paid", "label": "Customer received it and paid"},
+                         {"value": "issued", "label": "Customer received it, payment pending"},
+                         {"value": "approve", "label": "Review invoice before sending"}]}])
     if choice == "approve":
         return Done(f"{_ref(draft)} is waiting for you in Needs Approval. Approve it and I'll send it to the customer.",
                     next_action="When they pay, tell me and I'll record it.", skipped=True,

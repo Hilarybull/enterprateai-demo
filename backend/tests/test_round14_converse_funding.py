@@ -37,6 +37,15 @@ def talk(world, monkeypatch):
     env, store, client, who = world
     who["user"] = OWNER
     env.meter.plans[OWNER] = "decision_engine"      # funding's Do all for me is Decision Engine and above (31 Oct)
+    # These scenarios exercise paid confirmation; free starts have separate tests.
+    from app.modules.agent import goal_router
+    original_quote = goal_router._premium_quote
+    async def paid_quote(*args,**kwargs):
+        quote = await original_quote(*args,**kwargs)
+        if quote.get("allowed") and not quote.get("reuse"):
+            quote = {**quote,"max":60}
+        return quote
+    monkeypatch.setattr(goal_router,"_premium_quote",paid_quote)
     _sid, made = _funding(client, amount=50000, use="a second van")
     model = _Model()
     monkeypatch.setattr(research, "_default_llm", lambda *_a, **_k: model)
@@ -353,7 +362,7 @@ def test_research_running_shows_in_active(world):
     env, store, client, who = world
     who["user"] = OWNER
     def put(d):
-        d.setdefault("research_runs", {})["rr_x"] = {"id": "rr_x", "goal": "need_funding", "status": "researching", "case_id": "c1", "created_at": "2026-10-28T05:46:00+00:00"}
+        d.setdefault("research_runs", {})["rr_x"] = {"id": "rr_x", "goal": "need_funding", "status": "researching", "case_id": "c1", "created_at": research._now().isoformat()}
     run(env.orch.rt.business.mutate("A", put))
     out = client.get("/businesses/A/workflow-runs?bucket=active").json()
     assert out["counts"]["active"] >= 1 and any(r["title"].startswith("Do all for me") and r["display_status"] == "running" for r in out["items"])

@@ -282,9 +282,11 @@ def test_at12_a_retried_assessment_or_export_is_one_run_and_one_document():
 
 def test_at13_the_assessment_never_depends_on_a_language_model():
     import inspect
+    import re
     for module in (engine, fc, rules, svc_mod, materials):
         source = inspect.getsource(module).lower()
-        assert "llm" not in source.replace("llm or integration", "") or module is svc_mod, module.__name__
+        # Match a model reference, not the letters inside regex.fullmatch.
+        assert not re.search(r"(?<![a-z])llm(?![a-z])", source.replace("llm or integration", "")) or module is svc_mod, module.__name__
         assert "anthropic" not in source and "openai" not in source and "classifier" not in source
     env = Env()
     env.orch.rt.classifier = None                      # no model available at all

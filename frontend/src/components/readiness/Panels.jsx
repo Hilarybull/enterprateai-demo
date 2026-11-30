@@ -490,10 +490,13 @@ const MATERIAL_ABOUT = {
   executive_summary: "One page for a funder: the need, the business and the plan.",
   pitch_outline: "The order to tell your story in, slide by slide.",
   launch_checklist: "What is done and what is left before you launch.",
+  use_of_funds_schedule: "How the funding is allocated, when it is needed and the milestones it supports.",
+  monthly_forecast: "Monthly opening cash, receipts, payments and closing cash, with assumptions and sources.",
+  team_summary: "Responsibilities, ownership information and capacity gaps to review.",
 };
 const DOC_CARD = "rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900";
 
-export function MaterialsPanel({ businessId, feature, subject, onChanged }) {
+export function MaterialsPanel({ businessId, feature, subject, onChanged, refreshKey }) {
   const [state, setState] = useState({ loading: true, kinds: [], items: [] });
   const [openDoc, setOpenDoc] = useState(null);
   const [showOld, setShowOld] = useState(false);      // earlier versions, replaced by a newer one
@@ -508,7 +511,7 @@ export function MaterialsPanel({ businessId, feature, subject, onChanged }) {
     try { setState({ loading: false, ...(await listMaterials(businessId, feature, subject.id)) }); }
     catch (e) { setState({ loading: false, kinds: [], items: [] }); setProblem(readinessError(e).message); }
   }
-  useEffect(() => { load(); }, [businessId, subject.id]);      // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [businessId, subject.id, refreshKey]);      // eslint-disable-line react-hooks/exhaustive-deps
 
   async function act(label, fn) {
     setBusy(label);
@@ -526,6 +529,7 @@ export function MaterialsPanel({ businessId, feature, subject, onChanged }) {
   const canMake = Boolean(can[`${feature}.export`]) && Boolean(subject.assessment);
   return (
     <div className="space-y-5">
+      {busy && <div role="status" aria-live="polite" className="sticky top-0 z-10 flex items-center gap-2 rounded-xl border border-brand-100 bg-white p-3 text-sm text-brand-700 shadow-sm dark:bg-slate-900"><span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent" />{busy.startsWith("open-") ? "Opening document…" : busy.startsWith("make-") ? "Preparing document…" : busy === "dl" ? "Downloading document…" : busy === "review" ? "Saving your review…" : "Saving changes…"}</div>}
       <section>
         <p className="mb-2 text-[15px] font-bold text-slate-900 dark:text-slate-50">Your documents</p>
         {shown.length ? (
@@ -533,7 +537,7 @@ export function MaterialsPanel({ businessId, feature, subject, onChanged }) {
           <ul className="grid gap-3 sm:grid-cols-2" data-case-docs>{shown.map((m) => (
             <li key={m.id} className={DOC_CARD} data-case-doc>
               <div className="flex items-start justify-between gap-3">
-                <button type="button" onClick={() => open(m.id)} className="min-w-0 text-left">
+                <button type="button" disabled={Boolean(busy)} aria-busy={busy === `open-${m.id}` || undefined} onClick={() => open(m.id)} className="min-w-0 text-left disabled:cursor-wait">
                   <span className="block text-[15px] font-semibold text-slate-900 hover:text-blue-700 dark:text-slate-50">{m.title}</span>
                   <span className="block text-[12.5px] text-slate-500">Version {m.version} · {dateLabel(m.as_of)}{m.edited ? " · edited" : ""}</span>
                 </button>
@@ -691,8 +695,18 @@ export function DocView({ text }) {
   const blocks = [];
   let list = null;
   const flush = () => { if (list) { blocks.push({ kind: "list", items: list }); list = null; } };
+  let table = null;
   lines.forEach((raw, n) => {
     const line = raw.trim();
+    if (line.startsWith("|") && line.endsWith("|")) {
+      flush();
+      const cells = line.slice(1, -1).split("|").map((cell) => cell.trim());
+      if (cells.every((cell) => /^:?-{3,}:?$/.test(cell))) return;
+      if (!table) { table = { kind: "table", headers: cells, rows: [] }; blocks.push(table); }
+      else table.rows.push(cells);
+      return;
+    }
+    table = null;
     if (!line) { flush(); return; }
     if (n === 0) { blocks.push({ kind: "title", text: line }); return; }
     if (/^[A-Z0-9][A-Z0-9 &,/()'-]{2,}$/.test(line) && line === line.toUpperCase()) {
@@ -708,9 +722,15 @@ export function DocView({ text }) {
     return m ? <><span className="font-semibold text-slate-900 dark:text-slate-100">{m[1]}:</span> {m[2]}</> : t;
   };
   return (
-    <article className="max-h-[60vh] overflow-y-auto rounded-lg border border-slate-200 bg-white px-8 py-7 text-[14px] leading-6 text-slate-700 shadow-inner dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200" data-doc-view>
+    <article className="min-w-0 max-h-[60vh] overflow-y-auto rounded-lg border border-slate-200 bg-white px-3 py-5 sm:px-8 sm:py-7 text-[14px] leading-6 text-slate-700 shadow-inner dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200" data-doc-view>
       {blocks.map((b, i) => b.kind === "title" ? <h2 key={i} className="mb-4 text-[20px] font-bold text-slate-900 dark:text-slate-100">{b.text}</h2>
         : b.kind === "heading" ? <h3 key={i} className="mb-2 mt-5 text-[15px] font-bold text-slate-900 dark:text-slate-100">{b.text}</h3>
+        : b.kind === "table" ? <div key={i} className="mb-4 max-w-full overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700" tabIndex={0} role="region" aria-label="Document table">
+          <table className="w-full min-w-[760px] border-collapse text-[12px] leading-5">
+            <thead className="bg-slate-100 dark:bg-slate-800"><tr>{b.headers.map((cell, j) => <th key={j} scope="col" className={`border-b border-slate-200 px-3 py-2 font-semibold ${j === 0 ? "text-left" : "text-right"}`}>{cell}</th>)}</tr></thead>
+            <tbody>{b.rows.map((row, r) => <tr key={r} className="even:bg-slate-50 dark:even:bg-slate-800/50">{row.map((cell, j) => j === 0 ? <th key={j} scope="row" className="whitespace-nowrap border-b border-slate-100 px-3 py-2 text-left font-medium">{cell}</th> : <td key={j} className="whitespace-nowrap border-b border-slate-100 px-3 py-2 text-right tabular-nums">{cell}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
         : b.kind === "list" ? <ul key={i} className="mb-3 list-disc space-y-1 pl-5">{b.items.map((t, j) => <li key={j}>{labelled(t)}</li>)}</ul>
         : <p key={i} className="mb-3">{labelled(b.text)}</p>)}
     </article>

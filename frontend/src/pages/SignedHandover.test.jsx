@@ -61,9 +61,8 @@ it("carries signed landing answers to the real agent chat while unrelated sideba
   expect(screen.getByText("Toronto")).toBeTruthy();
   const requests = calls.filter(call => /\/agent\/requests$/.test(call.path));
   expect(requests).toHaveLength(1);
-  expect(requests[0].body.text).toContain("GBP 10,000 for food");
-  expect(requests[0].body.text).toContain("within 3 months");
-  expect(requests[0].body.text).toContain("3 customers");
+  expect(requests[0].body.text).toBe("I need funding");
+  expect(calls.some(call=>call.path.endsWith("/task-sessions") && call.method==="POST")).toBe(false);
   expect(requests[0].body.defer_reply).toBe(true);
   expect(calls.some(call => /\/(prepare|resume|attach-user)$/.test(call.path))).toBe(false);
   await act(async () => { finishReply(); });

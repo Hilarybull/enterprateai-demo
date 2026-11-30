@@ -833,7 +833,7 @@ export default function Layout() {
   }, [location.pathname]);
 
   const trialExpired = (subscription?.status === "expired" || (subscription?.access_source === "14-day trial" && creditInfo?.trial_status === "expired")) && !["/account", "/credits", "/pricing"].some(path => location.pathname.startsWith(path));
-  const isCurrentRoutePlanLocked = trialExpired || (currentRouteModuleKey
+  const isCurrentRoutePlanLocked = (currentRouteModuleKey
     ? !planHasModuleAccess(subscription?.plan_key ?? "free_trial", currentRouteModuleKey, subscription?.status ?? "trial")
     && !isPlatformModuleGranted(currentRouteModuleKey, platformGrants)
     : false);

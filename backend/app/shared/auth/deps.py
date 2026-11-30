@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, Dict
 
@@ -12,6 +13,25 @@ from app.shared.limits import is_revoked
 # Keyed by JWT token string; each entry expires after _USER_CACHE_TTL seconds.
 _USER_CACHE_TTL = 60  # seconds
 _user_cache: dict[str, tuple[Dict[str, Any], float]] = {}
+
+
+_user_reads: dict[str, asyncio.Task] = {}
+
+
+async def _load_user(token: str, user_id: str) -> Dict[str, Any] | None:
+    # The app loads /me, grants and restrictions together. Share that one user
+    # lookup instead of opening a separate database request for each endpoint.
+    pending = _user_reads.get(token)
+    if pending is None:
+        pending = asyncio.create_task(sb_select("users", filters=[("id", "eq", user_id)], single=True))
+        _user_reads[token] = pending
+        def finished(task):
+            if _user_reads.get(token) is task:
+                _user_reads.pop(token, None)
+            if not task.cancelled():
+                task.exception()  # Observe failures even if every caller disconnected.
+        pending.add_done_callback(finished)
+    return await asyncio.shield(pending)
 
 
 def _cache_get(token: str) -> Dict[str, Any] | None:
@@ -66,7 +86,7 @@ async def get_optional_user(request: Request) -> Dict[str, Any] | None:
     cached = _cache_get(token)
     if cached is not None:
         return None if cached.get("is_blocked") or signed_out(payload, cached) else cached
-    user = await sb_select("users", filters=[("id", "eq", user_id)], single=True)
+    user = await _load_user(token, user_id)
     if not user or user.get("is_blocked") or signed_out(payload, user):
         return None
     _cache_set(token, user)
@@ -95,7 +115,7 @@ async def get_current_user(request: Request) -> Dict[str, Any]:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="You were signed out on this device. Please sign in again.")
         await _enforce_trial_access(request, cached)
         return cached
-    user = await sb_select("users", filters=[("id", "eq", user_id)], single=True)
+    user = await _load_user(token, user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
     if user.get("is_blocked"):
@@ -108,17 +128,5 @@ async def get_current_user(request: Request) -> Dict[str, Any]:
 
 
 async def _enforce_trial_access(request: Request, user: dict) -> None:
-    """Expired trials retain sign-in, account management and the upgrade route, not product access."""
-    path = request.url.path
-    if path.startswith(("/auth/", "/plans/", "/credits/", "/admin/", "/account/", "/users/me")):
-        return
-    if user.get("is_admin") or user.get("email") == "tech.support@enterprateai.com":
-        return
-    from app.modules.plans.access import effective_access, resolve_subscription
-    sub = await resolve_subscription(user["id"])
-    if sub.status == "expired":
-        access = await effective_access(user["id"])
-        if access["effective_plan"] == "explorer":
-            raise HTTPException(403, detail={"error": "TRIAL_EXPIRED", "upgrade": True,
-                                "message": "Your 14-day trial has ended. Upgrade to continue. Your records are kept.",
-                                "trial_ends_at": sub.current_period_end})
+    """Free tools remain available. Paid modules and AI enforce their own entitlements."""
+    return

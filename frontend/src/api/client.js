@@ -40,7 +40,7 @@ export function clearSessionCache() {
   _session.clear();
 }
 
-const isWorkspaceRead = (path) => path.startsWith("/validation") || /^\/businesses\/[^/]+\/agent\/summary$/.test(path);
+const isWorkspaceRead = (path) => path.startsWith("/validation") || /^\/businesses\/[^/]+\/agent\/summary$/.test(path) || /^\/businesses\/[^/]+\/agent\/readiness-items\/(funding|launch)\/[^/]+$/.test(path);
 
 export async function apiRequestCached(path, options) {
   if (!isWorkspaceRead(path)) return apiRequest(path, "GET", undefined, options);
@@ -95,7 +95,7 @@ function confirmSession() {
 // and each caller gets its own copy of the result.
 const _sameMoment = new Map();
 
-export async function apiRequest(path, method, body, options) {
+export async function apiRequest(path, method = "GET", body, options) {
   if (method !== "GET" || body) return send(path, method, body, options);
   const key = `${localStorage.getItem("ea_token") || ""}|${path}`;
   let pending = _sameMoment.get(key);
@@ -120,6 +120,9 @@ async function send(path, method, body, options, asText = false) {
 
   let res;
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  options?.signal?.addEventListener("abort", abort, { once: true });
+  if (options?.signal?.aborted) abort();
   const timeoutMs = typeof options?.timeoutMs === "number" ? options.timeoutMs : 30000;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -132,8 +135,9 @@ async function send(path, method, body, options, asText = false) {
   } catch (e) {
     clearTimeout(timeoutId);
     if (e && typeof e === "object" && e.name === "AbortError") {
-      const err = new Error("Request timed out. Please try again.");
-      err.code = "TIMEOUT";
+      const cancelled = options?.signal?.aborted;
+      const err = new Error(cancelled ? "Stopped at your request." : "Request timed out. Please try again.");
+      err.code = cancelled ? "CANCELLED" : "TIMEOUT";
       throw err;
     }
     // Network error (backend down, wrong port, CORS, etc.)
@@ -141,6 +145,7 @@ async function send(path, method, body, options, asText = false) {
     err.code = "NETWORK_ERROR";
     throw err;
   } finally {
+    options?.signal?.removeEventListener("abort", abort);
     clearTimeout(timeoutId);
   }
 

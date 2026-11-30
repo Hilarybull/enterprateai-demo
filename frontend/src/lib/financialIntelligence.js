@@ -1,5 +1,6 @@
 import { receivableTiming } from "./receivableTiming";
 import { pinnedRate } from "./fx";
+import { linkedInvoiceCost } from "./supplierCosts";
 function toNumber(value) {
   const num = Number(value || 0);
   return Number.isFinite(num) ? num : 0;
@@ -265,6 +266,7 @@ export function buildFinancialIntelligence({ catalogue, financials, validation, 
   const deliveredInvoices = invoices.filter((item) => normaliseStatus(item.status) === "delivered");
   const pendingInvoices = invoices.filter((item) => normaliseStatus(item.status) !== "paid");
   const paidExpenses = expenses.filter((item) => normaliseStatus(item.status) === "paid");
+  const runningExpenses = paidExpenses.filter(item=>!linkedInvoiceCost(item,invoices));
   const pendingExpenses = expenses.filter((item) => normaliseStatus(item.status) !== "paid");
   const signedContracts = contracts.filter((item) => normaliseStatus(item.status) === "signed");
   const salesContracts = signedContracts.filter((item) => normaliseStatus(item.contract_type, "sales") !== "purchase");
@@ -357,7 +359,7 @@ export function buildFinancialIntelligence({ catalogue, financials, validation, 
     if (inv.cost_of_sales != null) return toNumber(inv.cost_of_sales);
     return Array.isArray(inv.line_items) ? inv.line_items.reduce((s, li) => s + (Number(li.qty) || 1) * toNumber(li.cost_of_sales), 0) : 0;
   }).toFixed(2));
-  const operationalExpenses = Number(mostRecentMonthTotal(paidExpenses, (e) => toNumber(e.price || e.amount || e.total_amount)).toFixed(2));
+  const operationalExpenses = Number(mostRecentMonthTotal(runningExpenses, (e) => toNumber(e.price || e.amount || e.total_amount)).toFixed(2));
   const contractRevenue = 0;
   const contractCostOfSales = 0;
   const contractPurchases = 0;
@@ -689,8 +691,8 @@ export function buildFinancialIntelligence({ catalogue, financials, validation, 
           return Math.max(0, toNumber(inv.total_amount || inv.subtotal_amount || 0) - receivedAmt(inv));
         }
       ),
-      expenses_by_month: buildMonthlyBreakdown(paidExpenses, (e) => toNumber(e.price || e.amount || e.total_amount)),
-    }, buildMonthlyBreakdown(paidExpenses.filter((e) => expenseKind(e) === "direct"), (e) => toNumber(e.price || e.amount || e.total_amount))),
+      expenses_by_month: buildMonthlyBreakdown(runningExpenses, (e) => toNumber(e.price || e.amount || e.total_amount)),
+    }, buildMonthlyBreakdown(runningExpenses.filter((e) => expenseKind(e) === "direct"), (e) => toNumber(e.price || e.amount || e.total_amount))),
   };
 }
 

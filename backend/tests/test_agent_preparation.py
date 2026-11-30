@@ -99,11 +99,11 @@ def test_a_funding_case_gets_its_pack_drafted_when_asked_and_nothing_is_sent():
     assert "funding_pack_draft" not in started(env)                        # §4: generation is suggested, never started by itself
     r = env.submit(capability="funding_pack_draft", channel="ui_action")["run"]
     assert r["status"] == "succeeded" and env.comms.sent == []
-    assert r["summary"] == ("Funding pack draft ready for review: Funding readiness report, Executive summary draft, Pitch content outline. "
+    assert r["summary"] == ("Funding pack draft ready for review: Funding readiness report, Executive summary draft, Pitch content outline, Use-of-funds schedule, Monthly cash forecast, Team and ownership summary. "
                             "Nothing has been sent to anyone.")
     assert r["state"]["outcome"]["links"] == [{"label": "Funding pack", "to": f"/funding/{cid}?tab=documents"}]
     made = run(svc.list_materials(OWNER, "A", rr.FUNDING, cid))["items"]
-    assert {m["kind"] for m in made} == {"readiness_report", "executive_summary", "pitch_outline"}
+    assert {m["kind"] for m in made} == {"readiness_report", "executive_summary", "pitch_outline", "use_of_funds_schedule", "monthly_forecast", "team_summary"}
     assert started(env) == {}                                             # drafted once for that state of the case
 
 

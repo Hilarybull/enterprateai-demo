@@ -32,7 +32,7 @@ const inChat = (h) => {
 };
 const TASKS = new Set(["create_invoice", "create_quotation", "create_business_plan", "prepare_proposal"]);      // drafted in the Agent Centre's chat
 // The live landing goals that run in the Agent Centre chat. Those off the landing page (price, cash flow, growth) are left as they are for now.
-const IN_CHAT = new Set([...TASKS, "more_customers", "business_risks"]);
+const IN_CHAT = new Set([...TASKS, "more_customers", "business_risks", "price_offer", "cash_flow", "grow"]);
 const notStarted = (h) => Boolean(h) && (h.blocked === true || (!h.run_id && !h.subject_id && String(h.to || "/dashboard") === "/dashboard"));
 
 const STEP_ICON = {
@@ -102,7 +102,7 @@ function CurrencyChoice({ q, sessionId, onSettled }) {
 }
 
 // The landing page's conversations: carried on in the Agent Centre once signed in, never worked on here
-const TALKED = new Set(["need_funding", "launch", "test_idea"]);
+const TALKED = new Set(["need_funding", "launch", "test_idea", "price_offer", "more_customers", "business_risks"]);
 
 // What a visitor said on the landing page, with what they answered there, carried into the Agent's conversation once they are
 // signed in, as a signed-in owner's words are (the owner, 28 Oct: "after signing, it should continue in the agent center")
@@ -141,8 +141,14 @@ export default function StartPage({ framed = false }) {
   // prepared here as before. True when it was handed over.
   const handOver = useCallback(async (known) => {
     const words = known ? carriedText(known) : "";
-    if (!words || !known?.business_id || !TALKED.has(known.goal_key) || goesStraightOn(sessionId)) return false;      // already answered in the chat: started here, never back to it
-    const asked = ["need_funding", "launch"].includes(known.goal_key) ? { converse: true } : await apiRequest("/agent/readiness-question", "POST", { business_id: known.business_id, text: words }, { timeoutMs: 3000 }).catch(() => null);
+    if (!words || !known?.business_id || !TALKED.has(known.goal_key)) return false;
+    if (["price_offer","more_customers","business_risks"].includes(known.goal_key) && !known.missing?.length) {
+      useWorkspaceStore.getState().setWorkspaceId(known.business_id);
+      reviewInChat({sessionId});
+      navigate("/agent",{replace:true});
+      return true;
+    }
+    const asked = {converse:true};
     // Funding, launch and an idea are chat conversations, also when the look-up was too slow to answer
     const to = asked?.converse || asked?.kind || (asked === null && TALKED.has(known.goal_key)) ? `/agent?chat=${encodeURIComponent(words)}` : null;
     if (!to) return false;
@@ -270,7 +276,7 @@ export default function StartPage({ framed = false }) {
       if (!resumed.handoff && await handOver(resumed)) return;      // a conversation: in the Agent Centre, never the currency or details step here
       // A workspace that was already theirs, and something still to ask or a case to open: carry on inside the real app, with its
       // own sidebar. With nothing left to ask, on to the chat straight away, without this page showing in between.
-      if (!framed && !businessName && resumed.business_id && !resumed.handoff && (!IN_CHAT.has(resumed.goal_key) || resumed.currency_question || resumed.missing?.length)) {
+      if (!framed && !businessName && resumed.business_id && !resumed.handoff && !TALKED.has(resumed.goal_key) && (!IN_CHAT.has(resumed.goal_key) || resumed.currency_question || resumed.missing?.length)) {
         useWorkspaceStore.getState().setWorkspaceId(resumed.business_id);
         navigate(`/resume/${sessionId}`, { replace: true });
         return;

@@ -1056,17 +1056,31 @@ async def funding_pack_step(ctx):
     from app.modules.readiness import rules as rr
     svc, _data, picks = await _readiness_picks(ctx)
     p = picks.get("funding")
+    if ctx.params.get("case_id"):
+        chosen = await svc.get_subject(ctx.actor.user_id, ctx.run["business_id"], rr.FUNDING, str(ctx.params["case_id"]), ctx.actor.email)
+        p = {**(chosen.get("summary") or {}), "case_id": chosen["id"]}
     if not p:
         return Done("I need a funding case before the funding pack can be drafted, and there isn't one on record yet.",
                     outcome={"reason": "no_funding_case", "links": [{"label": "Funding Readiness", "to": "/funding"}]}, skipped=True)
     if not p.get("assessment_id") or p.get("freshness") == "stale":
         await _check(ctx, svc, rr.FUNDING, p["case_id"], "pack")
         p = (await _readiness_picks(ctx))[2].get("funding") or p
+    from contextlib import nullcontext
+    from app.modules.agent.readiness_bundle import paid
+    covered = paid(_data or {}, p["case_id"])
     made = []
-    for kind, title in materials.KINDS[rr.FUNDING].items():
-        await svc.generate_material(ctx.actor.user_id, ctx.run["business_id"], rr.FUNDING, p["case_id"], kind,
-                                    idempotency_key=f"agent:{ctx.run['id']}:{kind}", email=ctx.actor.email)
-        made.append(title)
+    feature = "research_funding_readiness"
+    async with (nullcontext() if covered else ctx.orch.charge_once(ctx.run, ctx.actor.user_id, feature,
+                 f"funding-preparation:{ctx.run['business_id']}:{p['case_id']}:{ctx.run['id']}", "Funding filling and pack")):
+        for kind, title in materials.KINDS[rr.FUNDING].items():
+            await svc.generate_material(ctx.actor.user_id, ctx.run["business_id"], rr.FUNDING, p["case_id"], kind,
+                                        idempotency_key=f"agent:{ctx.run['id']}:{kind}", email=ctx.actor.email)
+            made.append(title)
+    if not covered:
+        cost = int(await ctx.rt.meter.cost(feature))
+        def keep_bundle(data):
+            data.setdefault("funding_preparation_bundles", {})[str(p["case_id"])] = {"charged": cost, "run_id": ctx.run["id"], "at": ctx.now().isoformat()}
+        await ctx.rt.business.mutate(ctx.run["business_id"], keep_bundle)
     return Done(f"Funding pack draft ready for review: {', '.join(made)}. Nothing has been sent to anyone.",
                 next_action="I'll redraft it when the funding case changes.",
                 outcome={"documents": made, "case_id": p["case_id"], "assessment_id": p.get("assessment_id"),

@@ -37,6 +37,14 @@
 [data-chat-cards] :where(button, a), [data-chat-chips] button {
   min-height: 44px;
 }
+[data-chat-chips] button {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
 [data-chat-composer] form {
   padding-left: 0.375rem;
   transition: border-color 150ms, box-shadow 150ms;

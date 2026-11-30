@@ -163,13 +163,30 @@ async def preview(user: dict, business_id: str, *, run_id: str | None = None, dr
     if draft_id and not d:
         return {"found": False}
     if d:
+        if d.get("kind") == "idea_validation":
+            entry = next((entry for entry in data.get("validation_history") or [] if isinstance(entry,dict) and entry.get("id") == d.get("ref")), None)
+            if not entry:
+                return {"found":False}
+            from app.modules.agent.readiness_chat import readable
+            title = entry.get("title") or d.get("title") or "Idea validation"
+            text = f"# {title}\n\n"
+            if entry.get("score") is not None:
+                text += f"**Score: {entry['score']}/100**\n\n"
+            if entry.get("verdict"):
+                text += str(entry["verdict"]) + "\n\n"
+            text += readable(entry.get("result") or {})
+            edit_to = f"/validation?history_id={entry['id']}&history_type=v4_validation"
+            return {"found":True,"kind":"idea_validation","draft_id":d["id"],"title":title,"text":text[:12000],
+                    "to":f"{edit_to}&view=results","editable":False,"edit_to":edit_to}
         text = await _document_text(user, d)
-        return {"found": True, "kind": d.get("kind"), "title": d.get("title"), "text": text[:12000], "to": d.get("to"), "editable": bool(d.get("ref")) and bool(text)}
+        return {"found": True, "kind": d.get("kind"), "draft_id":d["id"], "title": d.get("title"), "text": text[:12000], "to": d.get("to"), "editable": bool(d.get("ref")) and bool(text)}
     run = await orch.rt.store.get_run(run_id) if run_id else None
     if not run or str(run.get("business_id")) != str(business_id):
         return {"found": False}
     approvals = await orch.rt.store.list_approvals(business_id=business_id, status="pending")
     a = next((x for x in approvals if x.get("run_id") == run_id), None)
+    if not a:
+        return {"found":False,"title":run.get("title"),"editable":False}
     p = (a or {}).get("payload") or {}
     # The quantity as either name holds it, and the VAT said, never added silently (QA F8, 30 Oct)
     lines = [{"name": str(i.get("name") or i.get("description") or "Item"), "quantity": i.get("quantity") if i.get("quantity") is not None else i.get("qty"),

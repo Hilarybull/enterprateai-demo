@@ -581,14 +581,15 @@ describe("carrying on after sign-in", () => {
     expect(events()).toEqual([{ name: "dashboard_handoff_completed", session_id: "sess-1" }]);
   });
 
-  it("an idea's chat opens its full validation's results, never the quick viability score (the owner, 26 Oct)", async () => {
+  it("an idea continues in the main chat without opening a separate validation page", async () => {
     const idea = (over) => session({ goal_key: "test_idea", goal_label: "Test a business idea", first_value: true, ...over });
     answer = (path, method) => (/attach-user$/.test(path) ? idea({ authenticated: true, next: "prepare", missing: [], business_id: "biz-1" })
       : /\/prepare$/.test(path) ? idea({ authenticated: true, state: "awaiting_review", next: "handoff", missing: [], business_id: "biz-1", handoff: { to: "/dashboard?task=run-9", run_id: "run-9" } })
       : /workflow-runs\/run-9$/.test(path) ? { run: { status: "succeeded", outcome: { links: [{ label: "the validation results", to: "/validation?history_id=agent-1&history_type=v4_validation&view=results", primary: true }] } } }
       : method === "GET" ? {} : undefined);
     mount();
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/validation?history_id=agent-1&history_type=v4_validation&view=results"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toMatch(/^\/agent\?chat=/));
+    expect(posts(/\/prepare$/)).toHaveLength(0);
     expect(calls.some((c) => /first-value$/.test(c.path))).toBe(false);      // the quick score is never fetched or shown first
   });
 
@@ -646,14 +647,9 @@ describe("carrying on after sign-in", () => {
       : /\/resume$/.test(path) ? session({ ...goal, authenticated: true, next: "prepare", missing: [], business_id: "biz-1" })
       : /\/prepare$/.test(path) ? session({ ...goal, authenticated: true, state: "blocked", next: "handoff", missing: [], business_id: "biz-1", handoff: refusal }) : {});
     mount();
-    const said = await screen.findByRole("alert");
-    expect(said.textContent).toContain("I couldn't prepare that for you.");
-    expect(said.textContent).toContain("Upgrade to use the Agent for this. New Proposal is included from the Starter plan.");
-    expect(said.textContent).toContain("What you told me is saved. Nothing was created or sent.");
-    expect(screen.queryByTestId("where")).toBeNull();                       // not dropped on the dashboard without a word
-    expect(within(said).getByRole("button", { name: "Go to the dashboard" })).toBeTruthy();
-    await click(within(said).getByRole("button", { name: "See plans" }));
-    expect(screen.getByTestId("where").textContent).toBe("/pricing");
+    await waitFor(()=>expect(screen.getByTestId("where").textContent).toBe("/agent"));
+    expect(JSON.parse(sessionStorage.getItem("ea:chat:review")).sessionId).toBe("sess-1");
+    expect(posts(/\/prepare$/)).toHaveLength(0); // The chat performs the entitlement check and explains the result.
   });
 
   it("a task that was refused before is tried again when the page is opened again", async () => {
@@ -674,10 +670,9 @@ describe("carrying on after sign-in", () => {
       : /\/prepare$/.test(path) ? (fail ? session({ ...goal, authenticated: true, state: "ready_to_prepare", next: "prepare", missing: [], business_id: "biz-1", problem: "That couldn't be prepared just now. Nothing was lost; try again." })
         : session({ ...goal, authenticated: true, next: "handoff", missing: [], business_id: "biz-1", handoff: { to: "/dashboard?task=run-7" } })) : {});
     const view = mount();
-    expect((await screen.findByRole("alert")).textContent).toContain("Nothing was lost");
-    fail = false;
-    await click(screen.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/dashboard?task=run-7"));
+    await waitFor(()=>expect(screen.getByTestId("where").textContent).toBe("/agent"));
+    expect(JSON.parse(sessionStorage.getItem("ea:chat:review")).sessionId).toBe("sess-1");
+    expect(posts(/\/prepare$/)).toHaveLength(0);
     view.unmount();
     answer = (path) => (/attach-user$/.test(path) ? { __status: 404, __body: { detail: "expired" } } : {});
     mount();
@@ -1053,8 +1048,8 @@ describe("signed in, the homepage's chat runs by the side, on the page (the owne
     useWorkspaceStore.setState({ workspaceId: "ws1" });
     mountLauncher();
     await click(screen.getByRole("button", { name: "I need funding" }));
-    await waitFor(() => expect(posts(/task-sessions$/).length).toBe(1));
-    expect(screen.queryByTestId("where")?.textContent || "").not.toContain("/dashboard");      // stayed on the page
+    await waitFor(()=>expect(screen.getByTestId("where").textContent).toMatch(/^\/agent\?chat=/));
+    expect(posts(/task-sessions$/)).toHaveLength(0);
   });
 });
 
@@ -1105,6 +1100,11 @@ describe("conversation control", () => {
         agent_turn: { reply: "Sure. What does the business do?", next: "description", control: { action: "switch", target: "create_business_plan" } } }) : undefined;
     mountLauncher();
     await click(screen.getByRole("button", { name: "I need funding" }));
+    if(signedIn) {
+      expect(screen.getByTestId("where").textContent).toMatch(/^\/agent\?chat=/);
+      expect(posts(/task-sessions$/)).toHaveLength(0);
+      return;
+    }
     fireEvent.change(card().querySelector("[data-composer] input"), { target: { value: "I want a business plan instead" } });
     await click(within(card().querySelector("[data-task-footer]")).getByRole("button", { name: "Send" }));
     expect(posts(/task-sessions$/)).toHaveLength(1);

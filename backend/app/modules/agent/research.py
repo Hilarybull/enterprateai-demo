@@ -1551,10 +1551,10 @@ async def draft_case_fields(llm, goal: str, facts: dict, only: dict | None = Non
     missing = {k: v for k, v in fields.items() if k in PROPOSALS and k not in out}
     if missing and llm is not None and goal == "need_funding":
         out.update(await _draft_once(llm, goal, facts, missing, extra=_PROPOSE_AGAIN))
-    if goal == "launch" and llm is not None:
+    if goal in ("launch", "need_funding") and llm is not None:
         # Do all is paid for: what the records can't give is estimated, never left for the owner to type (the owner, 29 Oct).
         # Each waits as a draft to review, edit or reject; nothing counts until approved.
-        rest = {k: v for k, v in fields.items() if k not in out}
+        rest = {k: v for k, v in fields.items() if k not in out and (goal == "launch" or k in PROPOSALS)}
         if rest:
             out.update(await draft_estimates(llm, goal, {**facts, "plan": {**(facts.get("plan") or {}), **out}}, rest))
     return out
@@ -1632,6 +1632,13 @@ _ESTIMATE = (" This overrides any rule above about leaving a figure null. The ow
 async def draft_estimates(llm, goal: str, facts: dict, only: dict) -> dict[str, str]:
     """The fields still blank, drafted with estimates where the records give no figure (the owner, 29 Oct: "fill them and bring
     for review"): every one waits as a draft, said to be an estimate."""
+    from app.modules.agent import readiness_policy
+    policy = await readiness_policy.load()
+    if not policy["suggestions_enabled"]:
+        return {}
+    if policy["drafting_mode"] != "labelled_estimates":
+        instruction = " Use only the supplied business records. Do not invent estimates or external facts." if policy["drafting_mode"] == "records_only" else " Use only supplied records and sourced research. Do not invent estimated values."
+        return await _batched(llm,goal,facts,only,extra=instruction,estimate=False)
     return await _batched(llm, goal, facts, only, extra=_ESTIMATE, estimate=True)
 
 
@@ -2302,7 +2309,10 @@ async def start(orch, *, user: dict, business_id: str, goal: str, answers: dict,
     cap = await orch.rt.meter.cost(feature_of(goal))
     # One budget for everything (the owner's QA, 20 Oct): one step ("Do it for me") or all of them, what this set of answers
     # already paid for is never looked up or charged again, and all of it together costs the check's price at most.
-    plan = priced_plan(goal, result, i, ctx, cap, without_runs(data) if fresh else data, answers, only, now=now)
+    plan = priced_plan(goal, result, i, ctx, cap, without_runs(data) if fresh else data, answers, only, now=now, case_id=None if fresh else case_id)
+    from app.modules.agent.readiness_bundle import paid
+    if goal == "need_funding" and case_id and paid(data,case_id):
+        plan["price"] = 0
     topics, items, waiting = plan["topics"], plan["items"], plan["waiting"]
     items = items + conflict_questions(i, str(i.get("currency") or task_currency(data)).upper(), {x.get("field") for x in items if x.get("kind") == QUESTION})
     link = connected()
@@ -2393,8 +2403,20 @@ async def start(orch, *, user: dict, business_id: str, goal: str, answers: dict,
                 model = llm if llm is not None else _default_llm(user["id"])
                 if model is None:
                     raise RuntimeError("no model is configured")
-                return await _extract(goal, ctx, i, fresh_topics, {k: v for k, v in evidence.items() if k in {t["topic"] for t in fresh_topics}},
-                                      model, now, fetcher)
+                extracted = await _extract(goal, ctx, i, fresh_topics, {k: v for k, v in evidence.items() if k in {t["topic"] for t in fresh_topics}},
+                                           model, now, fetcher)
+                if goal == "need_funding" and any(t["topic"].startswith("route_") for t in fresh_topics) and not funding_options(i,extracted):
+                    # An empty preferred route gets one bounded alternative search within
+                    # this run's existing time limit and credit budget.
+                    attempted={t["topic"] for t in fresh_topics}
+                    alternatives=[{"topic":key,"criterion":"materials","label":label_of(key,ctx),
+                                   "query":query_of(key,ctx),"used_for":"materials"}
+                                  for key in ("route_loan","route_grant","route_equity") if key not in attempted]
+                    if alternatives:
+                        queries={t["topic"]:t["query"] for t in alternatives}
+                        other = await (search or _search)(queries) if search is not None or _search is not _LIVE_SEARCH else await _search(queries,{t["topic"]:alt_query_of(t["topic"],ctx,now.year) for t in alternatives},ctx)
+                        extracted += await _extract(goal,ctx,i,alternatives,other,model,now,fetcher)
+                return extracted
             found = await asyncio.wait_for(_look(), RESEARCH_SECONDS)
             LAST.update({"model": True, "error": None})
             seen_before = {str(s_.get("url") or "") for r_ in _runs(data or {}).values() if r_.get("goal") == goal and r_.get("id") != run_id
@@ -2730,7 +2752,7 @@ def spent_on(data: dict | None, goal: str, base: str, now: datetime | None = Non
 
 
 def priced_plan(goal: str, result: dict, i: dict, ctx: dict | None, cap: int, data: dict | None, answers: dict | None,
-                only: list[str] | None = None, connected_now: bool = True, now: datetime | None = None) -> dict:
+                only: list[str] | None = None, connected_now: bool = True, now: datetime | None = None, case_id: str | None = None) -> dict:
     """The one price rule, for the quote, the start and each step's button: the topics still to research (what this set of
     answers already paid for is left out), and their share of what is left of the check's price."""
     topics, items, waiting = plan_run(goal, result, i, ctx)
@@ -2744,7 +2766,7 @@ def priced_plan(goal: str, result: dict, i: dict, ctx: dict | None, cap: int, da
         chosen = ROUTE_OF_ANSWER.get(str(i.get("route") or "").strip().lower()) if goal == "need_funding" else None
         for crit in only:
             for kind, key in PLAN.get(goal, {}).get(crit, []):
-                if kind == R and not (chosen and key.startswith("route_") and key != chosen) and not any(t["topic"] == key for t in todo):
+                if kind == R and not (chosen and key.startswith("route_") and key != chosen and only != ["materials"]) and not any(t["topic"] == key for t in todo):
                     todo.append({"topic": key, "criterion": crit, "label": label_of(key, ctx), "query": query_of(key, ctx or {}), "used_for": crit})
                     share.setdefault(key, max(share.values() or [0]) or int(cap or 0) // 3)
         todo = [t for t in todo if t.get("criterion") in keep]
@@ -2754,6 +2776,10 @@ def priced_plan(goal: str, result: dict, i: dict, ctx: dict | None, cap: int, da
     if flat_price(goal, only) and topics:
         todo = [t for t in topics if t["topic"] not in done] or list(topics)      # a new run looks again at all of it
         price = int(cap or 0) if connected_now else 0
+    if case_id and goal == "need_funding":
+        from app.modules.agent.readiness_bundle import paid
+        if paid(data or {}, case_id):
+            price = 0
     return {"topics": todo, "items": items, "waiting": waiting, "price": price, "base": base, "left": left, "spent": spent,
             "done": done, "share": share, "all_topics": topics}
 

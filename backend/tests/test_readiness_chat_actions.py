@@ -116,3 +116,41 @@ def test_search_queries_follow_the_case_route(route, expected):
 def test_handover_keeps_the_engine_points_from_saved_answers(result, score, partial):
     from app.modules.agent.assessment_summary import score_fields
     assert score_fields(result) == {"score": score, "score_partial": partial}
+
+
+@pytest.mark.parametrize("price",[0,60])
+def test_free_search_starts_immediately_but_new_charge_requires_confirmation(monkeypatch,price):
+    from datetime import datetime, timezone
+    from app.modules.agent import converse, goal_router
+    quote={"allowed":True,"max":price,"topics":["Funding sources"],"variable":False,"balance":100}
+    monkeypatch.setattr(goal_router,"_session_premium_context",AsyncMock(return_value=({},"need_funding",{}, {}, {})))
+    monkeypatch.setattr(goal_router,"_premium_quote",AsyncMock(return_value=quote))
+    started=AsyncMock(return_value={"message":"Searching"})
+    reply=AsyncMock(return_value={"message":"Price confirmation"})
+    monkeypatch.setattr(converse,"_start_do_all",started)
+    monkeypatch.setattr(converse,"_said",reply)
+    result=asyncio.run(converse._ask_do_all(SimpleNamespace(),{"id":"owner"},"business",{"id":"case"},
+        {"chat_sessions":{"case":"session"}},"Search for funding options",datetime.now(timezone.utc),only=converse.OPTIONS_ONLY))
+    if price == 0:
+        started.assert_awaited_once()
+        assert started.call_args.args[4]["price"] == 0
+        reply.assert_not_called()
+        assert result["message"] == "Searching"
+    else:
+        started.assert_not_called()
+        assert "60 credits" in reply.call_args.args[4]
+        assert reply.call_args.kwargs["pending"]["price"] == 60
+
+
+def test_free_search_cannot_bypass_denied_access(monkeypatch):
+    from datetime import datetime, timezone
+    from app.modules.agent import converse, goal_router
+    monkeypatch.setattr(goal_router,"_session_premium_context",AsyncMock(return_value=({},"need_funding",{}, {}, {})))
+    monkeypatch.setattr(goal_router,"_premium_quote",AsyncMock(return_value={"allowed":False,"max":0,"gate":{"message":"Unavailable on this plan"}}))
+    started=AsyncMock()
+    reply=AsyncMock(return_value={"message":"Unavailable on this plan"})
+    monkeypatch.setattr(converse,"_start_do_all",started)
+    monkeypatch.setattr(converse,"_said",reply)
+    asyncio.run(converse._ask_do_all(SimpleNamespace(),{"id":"owner"},"business",{"id":"case"},
+        {"chat_sessions":{"case":"session"}},"Search for funding options",datetime.now(timezone.utc),only=converse.OPTIONS_ONLY))
+    started.assert_not_called()

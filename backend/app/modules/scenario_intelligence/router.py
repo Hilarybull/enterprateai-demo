@@ -204,6 +204,11 @@ async def shared_state(user: dict, business_id: str, state):
         if not getattr(actor, "can_view", False):
             return state
         data = await orch.rt.business.load(business_id) or {}
+        financials = data.get("financials") or {}
+        if not any(not record.get("archived") for collection in ("invoices", "expenses") for record in financials.get(collection) or [] if isinstance(record, dict)):
+            # No recorded history can replace explicitly supplied scenario figures.
+            # Empty input still reaches the existing insufficient-data/estimate check.
+            return state
         from app.modules.agent import fx
         await fx.ensure(orch, business_id, data)
         f = figures.of(data)
@@ -436,18 +441,20 @@ async def do_nothing_run(
     payload: DoNothingRequest,
     _user=Depends(get_current_user),
 ) -> DoNothingResponse:
-    await _require_business(_user, payload.business_id)
-    state = await shared_state(_user, payload.business_id, payload.state)      # the risk check's figures (R-4)
-    state, _estimate = await _with_enough_data(_user, payload.business_id, state, getattr(payload, "parameters", None) or {})
-    result = await do_nothing_projection(
-        tenant_id=payload.tenant_id,
-        business_id=payload.business_id,
-        state_version=payload.state_version,
-        state=state,
-        timeline_months=payload.timeline_months,
-        params={"basis": "estimate", "estimate_basis": _estimate["basis"]} if _estimate else None,
-    )
-    return DoNothingResponse(**{**result, "starting_cash": float(state.starting_cash or 0)})
+    from app.core.supabase import read_cache
+    with read_cache():
+        await _require_business(_user, payload.business_id)
+        state = await shared_state(_user, payload.business_id, payload.state)      # the risk check's figures (R-4)
+        state, _estimate = await _with_enough_data(_user, payload.business_id, state, getattr(payload, "parameters", None) or {})
+        result = await do_nothing_projection(
+            tenant_id=payload.tenant_id,
+            business_id=payload.business_id,
+            state_version=payload.state_version,
+            state=state,
+            timeline_months=payload.timeline_months,
+            params={"basis": "estimate", "estimate_basis": _estimate["basis"]} if _estimate else None,
+        )
+        return DoNothingResponse(**{**result, "starting_cash": float(state.starting_cash or 0)})
 
 
 @router.post("/forecast-snapshots")

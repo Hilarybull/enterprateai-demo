@@ -245,6 +245,14 @@ def test_the_idea_chat_runs_the_idea_validation_and_links_its_results(talk):
     assert not model.prompts      # the validation itself, not the quick chat
     if [a["label"] for a in out.get("actions") or []] == ["Start", "Not now"]:      # its price first, then Start (29 Oct)
         out = ask(out["actions"][0]["prompt"], page="idea")
+    if out.get("kind") == "workflow":
+        # The shared task tracker now follows validation work in the chat.
+        # It receives the run immediately, before a result exists to open.
+        task = out["run"]
+        assert task["id"] and task["capability"] == "idea_validation"
+        assert task["status"] in ("created", "running", "awaiting_approval", "succeeded")
+        assert env.store.runs[task["id"]]["state"]["background"] is True
+        return
     if out.get("wait"):
         # Still running: no result buttons yet (the owner, 30 Oct); the chat checks until its draft is in Validation history
         assert not out.get("actions")

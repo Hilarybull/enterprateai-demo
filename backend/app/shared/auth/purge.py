@@ -21,7 +21,7 @@ _BY_WORKSPACE = ("blueprint_documents", "idea_validation_results", "workspace_in
 # The account's own records, by user_id. The credit history before its wallet.
 _BY_USER = ("credit_transactions", "credit_wallets", "user_subscriptions", "user_platform_grants", "user_platform_restrictions",
             "integration_tokens", "blueprint_documents", "task_sessions", "workspace_members", "idea_validation_results",
-            "idea_validation_usage")
+            "idea_validation_usage", "trial_credit_upgrades")
 
 
 async def _drop(table: str, column: str, value: str) -> None:
@@ -60,6 +60,13 @@ async def purge_account(user_id: str, email: str | None = None) -> None:
         await purge_workspace(wid)
     for table in _BY_USER:
         await _drop(table, "user_id", user_id)
+    # Welcome/trial receipts belong to this account lifetime. Keep Stripe payment
+    # receipts so a delayed webhook cannot credit an old purchase a second time.
+    for prefix in ("welcome:%","trial:%","trial-refresh:%"):
+        try:
+            await sb_delete("stripe_credit_grants",filters=[("user_id","eq",user_id),("reference","like",prefix)])
+        except Exception:
+            logger.warning("account purge: trial credit receipts not cleared",exc_info=True)
     # Claim rows are keyed by the claimant's user id (not a workspace id). A deleted account may
     # later be recreated with the same id/email, so leaving these rows would resurrect old setup prompts.
     await _drop("marketplace_business_claims", "kind", user_id)

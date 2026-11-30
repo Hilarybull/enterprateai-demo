@@ -1,5 +1,6 @@
 export function carriedText(session) {
-  const said = String(session?.resolution?.original_goal || session?.original_goal || "").trim().replace(/[.!?]+$/, "");
+  const fallback={price_offer:"Help me price my product or service",more_customers:"Help me win more customers",business_risks:"Review my business risks",need_funding:"Help me get funding",launch:"Help me prepare my launch",test_idea:"Validate my business idea"};
+  const said = String(session?.resolution?.original_goal || session?.original_goal || fallback[session?.goal_key] || session?.goal_label || "Help me continue my saved task").trim().replace(/[.!?]+$/, "");
   const answers = { ...Object.fromEntries((session?.summary || []).filter(row => row?.key && row.value != null).map(row => [row.key, row.value])), ...(session?.proposed || {}), ...(session?.inputs || {}) };
   const asked = Object.fromEntries((session?.questions || []).map((q) => [q.key, q]));
   const currency = String(session?.currency || "").toUpperCase();

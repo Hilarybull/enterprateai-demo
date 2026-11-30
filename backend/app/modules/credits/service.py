@@ -10,7 +10,7 @@ from typing import Any
 import anyio
 from fastapi import HTTPException
 
-from app.core.supabase import get_supabase_client, sb_select
+from app.core.supabase import get_supabase_client, sb_select, sb_delete
 
 logger = logging.getLogger(__name__)
 
@@ -101,17 +101,55 @@ async def get_wallet(user_id: str) -> dict | None:
     return rows
 
 
+def _needs_initial_allocation(wallet: dict | None) -> bool:
+    # Some deployed grant functions leave the legacy flag false on INSERT.
+    # Lifetime issuance is durable even after the user spends the allocation.
+    return not wallet or (wallet.get("free_allocation_issued") is False
+                          and not wallet.get("lifetime_credits_issued"))
+
+
+async def _welcome_reference(user_id: str) -> str:
+    """The welcome allocation belongs to this signup, not a previously deleted account."""
+    user = await sb_select("users", filters=[("id","eq",user_id)], columns="created_at", single=True)
+    created = (user or {}).get("created_at")
+    if not created:
+        return "welcome:initial"  # Compatibility for older account records.
+    signup = datetime.fromisoformat(str(created).replace("Z","+00:00"))
+    if signup.tzinfo is None:
+        signup = signup.replace(tzinfo=timezone.utc)
+    signup = signup.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    receipts = await sb_select("stripe_credit_grants",filters=[("user_id","eq",user_id),("reference","like","welcome:%")],columns="reference,created_at") or []
+    for receipt in receipts:
+        stamp = receipt.get("created_at")
+        if not stamp:
+            return receipt["reference"]  # An undated legacy receipt is not safe to repeat.
+        issued = datetime.fromisoformat(str(stamp).replace("Z","+00:00"))
+        if issued.tzinfo is None:
+            issued = issued.replace(tzinfo=timezone.utc)
+        if issued >= datetime.fromisoformat(signup):
+            return receipt["reference"]  # Already issued during this account's lifetime.
+    # Stale trial policy flags must not expire a recreated account's new allocation.
+    for table,column,extra in (("stripe_credit_grants","created_at",[("reference","eq","trial:expired")]),
+                               ("trial_credit_upgrades","upgraded_at",[])):
+        try:
+            await sb_delete(table,filters=[("user_id","eq",user_id),(column,"lt",signup),*extra])
+        except Exception as error:
+            if not any(code in str(error) for code in ("PGRST205","42P01")):
+                raise
+    return "welcome:initial:" + uuid.uuid5(uuid.NAMESPACE_URL,f"{user_id}:{signup}").hex
+
+
 async def ensure_wallet(user_id: str) -> dict:
     """Return existing wallet, or create one with the correct plan allocation."""
     wallet = await get_wallet(user_id)
-    if wallet:
+    if not _needs_initial_allocation(wallet):
         return wallet
 
     # Once only (the owner, 31 Oct: a new user had 100, not the one-time 50): the first sign-in's requests arrive together
     # and each found no wallet, so each granted the welcome credits. One at a time per account, and never a second grant.
     async with _wallet_locks.setdefault(user_id, asyncio.Lock()):
         wallet = await get_wallet(user_id)
-        if wallet:
+        if not _needs_initial_allocation(wallet):
             return wallet
         initial_credits, plan_code = await _initial_credits_for_user(user_id)
         reason = f"{plan_code} initial credit allocation"
@@ -121,6 +159,8 @@ async def ensure_wallet(user_id: str) -> dict:
             subscription_id = subscription["stripe_subscription_id"]
             reference = "subscription:" + subscription_id
             reason = f"{plan_code} subscription credit allocation [{subscription_id}]"
+        elif plan_code == "explorer":
+            reference = await _welcome_reference(user_id)
         given = await sb_select("credit_transactions", filters=[("user_id", "eq", user_id), ("description", "eq", reason)], columns="id", limit=1)
         if not given:
             await _rpc("grant_stripe_credits_once", {
@@ -130,6 +170,8 @@ async def ensure_wallet(user_id: str) -> dict:
                 "p_reason": reason,
             })
         wallet = await get_wallet(user_id)
+        if _needs_initial_allocation(wallet):
+            raise HTTPException(status_code=503,detail={"code":"CREDIT_WALLET_INITIALIZING","message":"Your welcome credits couldn't be prepared yet. Please retry shortly."})
     return wallet  # type: ignore[return-value]
 
 
@@ -259,6 +301,9 @@ def welcome_expires_at(wallet: dict | None) -> datetime | None:
 def welcome_left(wallet: dict | None) -> int:
     """Remaining trial credit, capped by the available wallet balance."""
     w = wallet or {}
+    if w.get("trial_allocation_used_baseline") is not None:
+        used = max(0,int(w.get("lifetime_credits_used") or 0)-int(w["trial_allocation_used_baseline"]))
+        return max(0,min(int(w.get("available_credits") or 0),int(w.get("trial_allocation_amount") or 200)-used))
     return max(0, min(int(w.get("available_credits") or 0), WELCOME_CREDITS - int(w.get("lifetime_credits_used") or 0)))
 
 
@@ -295,11 +340,12 @@ async def get_balance(user_id: str) -> int:
         have = int((pool or {}).get("available_credits") or 0)
         return have if left is None else min(have, left)
     wallet = await get_wallet(user_id)
-    if not wallet:
+    if _needs_initial_allocation(wallet):
         try:
             wallet = await ensure_wallet(user_id)
-        except Exception:      # noqa: BLE001 - the balance is then reported as it stands
+        except Exception:      # A provisioning failure is unknown, not an exhausted balance.
             logger.warning("credit wallet could not be opened for %s", user_id, exc_info=True)
+            raise
     if wallet and int(wallet.get("available_credits") or 0) > 0:
         sub = await _get_subscription(user_id)
         wallet = await expire_welcome_credits(user_id, wallet, normalise_plan_key((sub or {}).get("plan_key") or "explorer"))
@@ -321,7 +367,7 @@ async def get_balance_info(user_id: str) -> dict:
                 "pooled": True, "allowance": a["monthly"], "allowance_used": a["used"], "pool_available": have,
                 "welcome_expires_at": None, "welcome_left": 0}
     wallet, sub = await asyncio.gather(get_wallet(user_id), _get_subscription(user_id))
-    if not wallet:
+    if _needs_initial_allocation(wallet):
         wallet = await ensure_wallet(user_id)
     plan_code = normalise_plan_key((sub or {}).get("plan_key") or "explorer")
     wallet = await expire_welcome_credits(user_id, wallet, plan_code)
@@ -423,7 +469,7 @@ async def _trial_credit_error(user_id: str, config: dict) -> dict | None:
     access = await effective_access(user_id)
     if access.get("full_access") or access.get("team_owner"):
         return None
-    if sub.status == "expired":
+    if sub.status == "expired" and _is_credit_controlled(config):
         return {"ok": False, "error": "TRIAL_EXPIRED", "upgrade": True, "message": "Your 14-day trial has ended. Upgrade to continue."}
     if _is_credit_controlled(config) and await get_balance(user_id) <= 0:
         return {"ok": False, "error": "INSUFFICIENT_CREDITS", "available": 0, "required": max(1, int(config.get("credit_cost") or 0)),
@@ -754,6 +800,8 @@ async def credit_guard(user_id: str, feature_code: str, generation_id: str | Non
             else:
                 await release_credits(gen_id, user_id, feature_code, no_hold=no_hold)
         except Exception as _cleanup_err:
+            from app.shared.telemetry_outbox import defer_credit_settlement
+            await defer_credit_settlement("commit" if _success else "release", gen_id, user_id, feature_code, no_hold)
             import logging as _log
             _log.getLogger(__name__).error(
                 "credit_guard cleanup failed (gen=%s user=%s feature=%s success=%s): %s",

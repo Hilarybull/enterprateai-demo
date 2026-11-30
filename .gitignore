@@ -37,3 +37,6 @@ frontend/e2e/out/
 frontend/test-results/
 frontend/playwright-report/
 backend/.runtime/
+
+# Local diagnostics can contain business records and generated previews.
+/.tmp/

@@ -5,7 +5,7 @@ from test_agent import OWNER, Env, run
 
 
 # The invoice's own form, answered with no email (left for later).
-FORM = {"customer_id": "new", "customer_name": "Ebe", "items": [{"name": "Flower", "quantity": 1, "unit_price": 200}]}
+FORM = {"customer_id": "new", "customer_name": "Ebe", "items": [{"name": "Flower", "quantity": 1, "unit_price": 200, "unit_cost": 0}]}
 
 
 def _customers(env, name):

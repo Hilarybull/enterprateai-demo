@@ -21,3 +21,16 @@ describe("reply presentation metadata", () => {
     expect(replyMarkup("Income < costs; choose what to do.").text).toBe("Income < costs; choose what to do.");
   });
 });
+
+
+it.each(["/funding/case?tab=documents","/launch/plan?tab=documents","/simulation","/registration"])("extracts %s as a structured action, not raw Markdown",to=>{
+  const result=replyMarkup(`Open [here](${to}).`);
+  expect(result.text).not.toContain("](");
+  expect(result.links).toHaveLength(1);
+  expect(result.links[0].to).toBe(to);
+  expect(result.links[0].label).not.toBe("here");
+});
+it("rejects unsafe generated link destinations",()=>{
+  const result=replyMarkup("Open [unsafe](javascript:alert). [bad](//other.test/x)");
+  expect(result.links).toEqual([]);
+});

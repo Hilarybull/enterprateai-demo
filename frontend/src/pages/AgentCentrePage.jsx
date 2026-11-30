@@ -4,7 +4,7 @@ import AgentChat from "../components/BusinessAssistant";
 import { noteCameFrom } from "../lib/cameFrom";
 import { DraftDrawer } from "../components/agent/DraftEditor";
 import ResultsList, { useResultsCount } from "../components/agent/ResultsList";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { LoadError, SettingsSkeleton, SkeletonRegion, SkeletonTable } from "../components/Skeleton";
 import AgentPanel from "../components/agent/AgentPanel";
@@ -441,6 +441,7 @@ export default function AgentCentrePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   // Tab, filters, search, order and page are all in the address, so a refresh or Back keeps your place.
+  const loadSequence = useRef(0);
   const get = (k) => params.get(k) || "";
   const filters = { capability: get("capability"), status: get("status"), from: get("from"), to: get("to") };
   const docKind = get("type"), docSearch = get("q"), docOrder = get("sort") || "newest";
@@ -471,7 +472,8 @@ export default function AgentCentrePage() {
     if (!workspaceId) { setLoading(false); return; }
     // Loaded independently: if the task list can't load, the Agent panel (with its
     // allowance header) still works, and vice versa.
-    const current = () => useWorkspaceStore.getState().workspaceId === workspaceId;
+    const sequence = ++loadSequence.current;
+    const current = () => useWorkspaceStore.getState().workspaceId === workspaceId && sequence === loadSequence.current;
     await Promise.allSettled([
       listRuns(workspaceId, runQuery).then(list => {
         if (!current()) return;
@@ -479,12 +481,26 @@ export default function AgentCentrePage() {
       }).catch(() => { if (current()) setError("Couldn't load the latest tasks. Any counts shown may be out of date."); })
         .finally(() => { if (current()) setLoading(false); }),
       getAgentSummary(workspaceId).then(sum => { if (current()) setSummary(sum); }),
-      listDocuments(workspaceId, JSON.parse(docKey)).then(docs => { if (current()) setDocuments(docs); }),
+      listDocuments(workspaceId, JSON.parse(docKey)).then(docs => { if (current()) { setDocuments(docs); if (docs?.source_errors?.length) setError("Some documents could not refresh. Saved documents are still available; retry to load the rest."); } }),
     ]);
   }, [workspaceId, runQuery, docKey]);
 
   // A short pause, so typing in the search box asks once, not on every letter.
   useEffect(() => { const t = setTimeout(load, docSearch ? 250 : 0); return () => clearTimeout(t); }, [load, docSearch]);
+  useEffect(() => {
+    if (!workspaceId || !error) return;
+    let retrying = false;
+    const retry = async () => {
+      if (retrying || document.visibilityState === "hidden") return;
+      retrying = true;
+      try { await load(); } finally { retrying = false; }
+    };
+    const timer = setInterval(retry, 15000);
+    window.addEventListener("online", retry);
+    window.addEventListener("focus", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => { clearInterval(timer); window.removeEventListener("online", retry); window.removeEventListener("focus", retry); document.removeEventListener("visibilitychange", retry); };
+  }, [workspaceId, error, load]);
 
   const visible = tab === "documents" ? [] : runs;
   const total = tab === "documents" ? documents?.total || 0 : runTotal;
@@ -497,6 +513,7 @@ export default function AgentCentrePage() {
   const pick = (key) => { setParams({ tab: key }); setListOpen(true); };
   // The business, its risk and activity, and where each case and check stands: for the chat and the column beside it
   const [contextRecord, setContextRecord] = useState(null);
+  const [contextFailed, setContextFailed] = useState(false);
   const ctx = contextRecord?.workspaceId === workspaceId ? contextRecord.value : null;
   const [work, setWork] = useState([]);
   useEffect(() => { setWork([]); }, [workspaceId]);
@@ -506,7 +523,10 @@ export default function AgentCentrePage() {
     let live = true;
     const read = (path) => apiRequest(path, "GET").catch(() => null);
     const context = read(`/businesses/${workspaceId}/agent/assistant-context?kind=funding`).then(c => {
-      if (live) setContextRecord(previous => c ? { workspaceId, value: c } : previous?.workspaceId === workspaceId ? previous : { workspaceId, value: {} });
+      if (live) {
+        setContextFailed(!c);
+        if (c) setContextRecord({workspaceId, value:c});
+      }
       return c;
     });
     Promise.all([context, read(`/businesses/${workspaceId}/funding-cases`),
@@ -536,6 +556,14 @@ export default function AgentCentrePage() {
     });
     return () => { live = false; };
   }, [workspaceId, workTick]);
+  useEffect(() => {
+    if (!contextFailed || !workspaceId) return;
+    const retry = () => { if (document.visibilityState !== "hidden") setWorkTick(t => t + 1); };
+    const timer = setInterval(retry, 15000);
+    window.addEventListener("online", retry);
+    window.addEventListener("focus", retry);
+    return () => { clearInterval(timer); window.removeEventListener("online", retry); window.removeEventListener("focus", retry); };
+  }, [contextFailed, workspaceId]);
   // One number for what is waiting (the owner, 27 Oct: "Five things", "5 waiting" and a tab saying 6): the summary's, as the
   // dashboard's Needs Approval reads it, for the greeting, the card and the tab
   const waiting = summary ? { count: summary.needs_approval_count || 0, items: summary.needs_approval || [] } : null;
@@ -552,7 +580,7 @@ export default function AgentCentrePage() {
   const panel = (
     <div className={`${CARD} flex min-h-0 flex-col ${listOpen ? "h-full" : ""}`} data-task-panel>
       {error && <div role="alert" className="mb-3 flex items-start gap-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
-        <p className="min-w-0 flex-1">{error}</p>
+        <div className="min-w-0 flex-1"><p>{error}</p><button type="button" onClick={load} className="mt-2 min-h-11 rounded-lg border border-rose-200 px-3 font-semibold hover:bg-rose-100">Retry tasks</button></div>
         <button type="button" aria-label="Dismiss task list notice" onClick={() => setError("")} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-rose-100">×</button>
       </div>}
       <div className="flex items-center justify-between"><p className={TITLE}>Tasks</p>
@@ -604,7 +632,8 @@ export default function AgentCentrePage() {
     <>
       <div className={CARD} data-side="workspace">
         <div className="flex items-center justify-between gap-2"><p className={`${TITLE} whitespace-nowrap`}>Business Workspace</p><button type="button" onClick={() => setViewing("profile")} className={`${LINK} whitespace-nowrap`}>View profile →</button></div>
-        {!ctx ? (
+        {contextFailed && <div className="mt-3 text-sm text-slate-600" role="status">Business details couldn't refresh. {ctx ? "Showing the last loaded details." : "Your saved details are currently unavailable."}<button type="button" className={`${LINK} ml-2`} onClick={() => setWorkTick(t => t+1)}>Retry business details</button></div>}
+        {!ctx && !contextFailed ? (
           <div className="mt-3 space-y-3" aria-busy="true" aria-label="Loading your business">
             <div className="flex items-center gap-3"><Bone className="h-12 w-12 rounded-xl" /><span className="flex-1 space-y-2"><Bone className="h-4 w-40" /><Bone className="h-3 w-24" /></span></div>
             <div className="grid grid-cols-2 gap-3"><Bone className="h-9" /><Bone className="h-9" /></div>
@@ -616,15 +645,15 @@ export default function AgentCentrePage() {
             {b?.stage && <span className="text-[13.5px] text-slate-500">{b.stage} stage</span>}</span>
         </div>
         <div className="mt-3 grid grid-cols-2 gap-3">
-          <div><p className="text-[13px] text-slate-500">Location</p><p className="text-[14px] font-medium text-slate-900 dark:text-slate-100">{b?.location || "Not set"}</p></div>
+          <div><p className="text-[13px] text-slate-500">Location</p><p className="text-[14px] font-medium text-slate-900 dark:text-slate-100">{b?.location || (contextFailed ? "Unavailable" : "Not set")}</p></div>
           {/* What the figure is, said with it (the owner's QA, 27 Oct: ₦994,276 was labelled "a month") */}
-          <div><p className="text-[13px] text-slate-500">Revenue, all time</p><p className="text-[14px] font-medium text-slate-900 dark:text-slate-100" data-revenue-all-time>{ctx?.revenue ? money(ctx.revenue.all_time ?? ctx.revenue.total, ctx.revenue.currency) : "Not known"}</p></div>
+          <div><p className="text-[13px] text-slate-500">Revenue, all time</p><p className="text-[14px] font-medium text-slate-900 dark:text-slate-100" data-revenue-all-time>{ctx?.revenue ? money(ctx.revenue.all_time ?? ctx.revenue.total, ctx.revenue.currency) : contextFailed ? "Unavailable" : "Not known"}</p></div>
         </div>
         </>}
       </div>
       <div className={CARD} data-side="activity">
         <div className="flex items-center justify-between"><p className={TITLE}>Recent activity</p><button type="button" onClick={() => setViewing("activity")} className={LINK}>View all →</button></div>
-        {!ctx ? (
+        {!ctx && contextFailed ? <p className="mt-3 text-sm text-slate-500">Recent activity couldn't load. Retry business details to refresh it.</p> : !ctx ? (
           <div className="mt-3 space-y-3" aria-busy="true" aria-label="Loading recent activity">{[0, 1, 2].map((k) => <span key={k} className="flex gap-3"><Bone className="mt-1 h-2 w-2 rounded-full" /><span className="flex-1 space-y-1.5"><Bone className="h-3.5 w-3/4" /><Bone className="h-3 w-1/2" /></span></span>)}</div>
         ) : (ctx?.activity || []).length ? (
           <ul className="mt-3 space-y-3">{ctx.activity.slice(0, 4).map((a, i) => (

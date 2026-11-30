@@ -974,7 +974,11 @@ async def _premium_quote(user: dict, goal_key: str, result: dict, answers: dict 
     link = research.health()
     cap = await orch.rt.meter.cost(research.feature_of(goal_key))
     # The one price rule the start uses: shares of one budget, what was already paid for left out (the owner's QA, 20 Oct).
-    plan_ = research.priced_plan(goal_key, result, i, research.context_of(data, i), cap, research.without_runs(data) if fresh else data, answers, only, link["connected"])
+    plan_ = research.priced_plan(goal_key, result, i, research.context_of(data, i), cap, research.without_runs(data) if fresh else data, answers, only, link["connected"], case_id=None if fresh else case_id)
+    # Refreshing sources must not discard a paid preparation bundle's coverage.
+    from app.modules.agent.readiness_bundle import paid
+    if goal_key == "need_funding" and case_id and paid(data,case_id):
+        plan_["price"] = 0
     topics, items, waiting = plan_["topics"], plan_["items"], plan_["waiting"]
     # QA R7-1: said before it starts: what will be researched, worked out and asked, and whether research is connected.
     base = {"capability": capability, "label": result["premium_next_action"]["label"], "blockers": len(result["blockers"]),
@@ -1552,7 +1556,7 @@ def _fill_case_later(user: dict, business_id: str, goal: str, run: dict, case_id
     """The finished research's drafts on the case: every empty field it drafted, the use-of-funds lines it worked out, and
     the milestone links; then the case is checked again (its steps close, its score moves). In the background."""
     from app.modules.agent import assessment_summary
-    if goal not in assessment_summary.KIND_OF_GOAL or not run or run.get("status") not in ("review", "adopted"):
+    if goal not in assessment_summary.KIND_OF_GOAL or not run or run.get("only") or run.get("status") not in ("review", "adopted"):
         return
     drafted = [x for x in run.get("items") or [] if x.get("derive") == "use_of_funds" and isinstance(x.get("table"), list)]
 
@@ -1576,6 +1580,8 @@ def _fill_case_later(user: dict, business_id: str, goal: str, run: dict, case_id
             if target:
                 await _fill_rest(orch, user, business_id, {"id": target}, await orch.rt.business.load(business_id) or {}, "", orch.rt.clock(), {}, quiet=True,
                                  topic="funding" if goal == "need_funding" else "launch")
+                from app.modules.agent.readiness_packs import start
+                await start(orch,user,business_id,"funding" if goal == "need_funding" else "launch",str(target))
         except Exception:      # noqa: BLE001 - what was drafted stays; the rest can still be asked for
             logger.warning("research %s: the rest not drafted", run.get("id"), exc_info=True)
     task = asyncio.ensure_future(go())

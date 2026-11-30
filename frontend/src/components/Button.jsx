@@ -1,9 +1,17 @@
+import useActionProgress from "../lib/useActionProgress";
+
 export default function Button({
   variant = "primary",
   size = "md",
   className = "",
+  children,
+  onClick,
+  busyLabel,
+  loading = false,
   ...props
 }) {
+  const { pending, label, click } = useActionProgress(onClick, children, busyLabel);
+  const working = loading || pending;
   const base =
     "inline-flex items-center justify-center gap-2 rounded-xl font-medium shadow-sm transition focus:outline-none focus:ring-2 focus:ring-brand-200 disabled:cursor-not-allowed disabled:opacity-60";
 
@@ -28,7 +36,10 @@ export default function Button({
   return (
     <button
       {...props}
+      onClick={click}
+      disabled={props.disabled || working}
+      aria-busy={working || undefined}
       className={`${base} ${sizes} ${styles} ${className}`}
-    />
+    >{working ? <><span aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent" />{label}</> : children}</button>
   );
 }

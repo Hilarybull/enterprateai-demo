@@ -26,6 +26,28 @@ def require_admin(user=Depends(get_current_user)):
     return user
 
 
+@router.get("/agent/readiness-policy")
+async def get_readiness_policy(user=Depends(require_admin)):
+    from app.modules.agent import readiness_policy
+    return await readiness_policy.load()
+
+
+class ReadinessPolicyIn(BaseModel):
+    suggestions_enabled: bool
+    drafting_mode: str
+
+
+@router.put("/agent/readiness-policy")
+async def save_readiness_policy(body: ReadinessPolicyIn, user=Depends(require_admin)):
+    from app.modules.agent import readiness_policy
+    if body.drafting_mode not in readiness_policy.MODES:
+        raise HTTPException(422, "Choose a valid drafting mode.")
+    try:
+        return await readiness_policy.save(body.model_dump(), user["id"])
+    except Exception:
+        raise HTTPException(503, "Drafting settings could not be saved. Check that migration 061 has been applied.")
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 async def _select_restrictions(user_id: str, columns: str = "id,module_key,feature_key,created_at") -> list:
@@ -1526,26 +1548,14 @@ async def renew_user_trial(user_id: str, user=Depends(require_admin)) -> dict:
     user_row = await sb_select("users", filters=[("id", "eq", user_id)], single=True)
     if not user_row:
         raise HTTPException(status_code=404, detail="User not found.")
-    now = datetime.now(timezone.utc)
-    trial_end = now + timedelta(days=TRIAL_DAYS)
-    await sb_upsert(
-        "user_subscriptions",
-        payload={
-            "user_id": user_id,
-            "plan_key": "explorer",
-            "billing_period": "monthly",
-            "status": "trial",
-            "stripe_subscription_id": None,
-            "stripe_customer_id": None,
-            "current_period_start": now.isoformat(),
-            "current_period_end": trial_end.isoformat(),
-            "trial_started_at": now.isoformat(),
-            "cancelled_at": None,
-            "updated_at": now.isoformat(),
-        },
-        on_conflict="user_id",
-    )
-    return {"renewed": True, "trial_end": trial_end.isoformat()}
+    from app.modules.credits.service import _rpc
+    try:
+        result = await _rpc("refresh_free_trial_once", {"p_user_id":user_id,"p_reference":f"admin-trial-renewal:{uuid4()}"})
+    except Exception:
+        raise HTTPException(503,"Trial renewal is unavailable. Apply migration 062 before renewing trials.")
+    if not result or not result.get("ok"):
+        raise HTTPException(409,"An active paid subscription cannot be replaced by a free trial.")
+    return {"renewed":True,"trial_end":result["trial_end"],"credits":result.get("credits",200)}
 
 
 @router.get("/research-runs/{business_id}")
@@ -1795,7 +1805,7 @@ async def email_kinds(user=Depends(require_admin)) -> dict:
         t = catalog.TEMPLATES.get(key)
         items.append({
             "key": key, "label": k["label"], "description": k["description"], "essential": k["essential"], "editable": bool(t), "written": catalog.WRITTEN_ELSEWHERE.get(key),
-            "enabled": row.get("enabled", True) is not False, "edited": bool(row.get("subject") or row.get("body")),
+            "enabled": row.get("enabled", k.get("default_enabled", True)) is not False, "edited": bool(row.get("subject") or row.get("body")),
             "subject": row.get("subject") or (t or {}).get("subject"), "body": row.get("body") or (t or {}).get("body"),
             "button_label": row.get("button_label") or (t or {}).get("button"),
             "default": {"subject": t["subject"], "body": t["body"], "button_label": t["button"]} if t else None,

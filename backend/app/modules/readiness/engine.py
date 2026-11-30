@@ -138,17 +138,24 @@ def linked(snapshot: dict, check: str) -> list[dict]:
             if any(l.get("subject_id") == sid and l.get("check") == check for l in e.get("links") or [])]
 
 
-def attestation_inputs(subject_type: str, code: str, snapshot: dict) -> Any:
+def attestation_inputs(subject_type: str, code: str, snapshot: dict, *, semantic: bool = False) -> Any:
     """What a reviewer's confirmation is about. If these change, the confirmation no longer holds."""
     s = snapshot["subject"]
+    def evidence(check):
+        if not semantic:
+            return sorted((e["id"], e.get("version") or 1) for e in linked(snapshot, check))
+        # Linking the same evidence elsewhere or reviewing its metadata does not
+        # change the actual evidence this reviewer confirmed.
+        return sorted(({key: e.get(key) for key in ("id", "title", "type", "claim", "source", "effective_date", "expires_on", "facts")}
+                       for e in linked(snapshot, check)), key=lambda e: e["id"])
     if subject_type == rules.FUNDING:
         if code == "C4.B":
-            return {"evidence": sorted((e["id"], e.get("version") or 1) for e in linked(snapshot, "C4.A")), "segment": get(s, "market.target_segment")}
+            return {"evidence": evidence("C4.A"), "segment": get(s, "market.target_segment")}
         if code == "C5.B":
             return {k: str(get(s, f"economics.{k}") or "") for k in ("price", "direct_cost", "fixed_costs_monthly")}
     else:
         if code == "C1.B":
-            return {"evidence": sorted((e["id"], e.get("version") or 1) for e in linked(snapshot, "C1.A")),
+            return {"evidence": evidence("C1.A"),
                     "segment": get(s, "customers.target_segment"), "problem": get(s, "customers.problem")}
         if code == "C2.B":
             return {k: str(get(s, f"economics.{k}") or "") for k in ("price_per_unit", "variable_cost_per_unit", "fixed_costs_monthly")}
@@ -157,6 +164,26 @@ def attestation_inputs(subject_type: str, code: str, snapshot: dict) -> Any:
                     "items": [(p.get("id"), p.get("name"), str(p.get("applicable")), p.get("rationale"), bool(p.get("critical")))
                               for p in _items(s.get("prerequisites"))]}
     return {}
+
+
+def recover_legacy_approvals(subject_type: str, snapshot: dict, previous: list[dict]) -> None:
+    """Use the recorded approved snapshot to distinguish metadata from real changes.
+
+    Missing history never grants approval; original reviewer, date and rationale stay.
+    """
+    for code, approval in (snapshot["subject"].get("attestations") or {}).items():
+        if approval.get("fingerprint_version") == 2:
+            continue
+        current = attestation_inputs(subject_type, code, snapshot, semantic=True)
+        for before in previous:
+            old = ((before.get("subject") or {}).get("attestations") or {}).get(code) or {}
+            if not old or any(old.get(k) != approval.get(k) for k in ("fingerprint", "actor_id", "at", "passed", "rationale")):
+                continue
+            if approval.get("fingerprint") != fingerprint(attestation_inputs(subject_type, code, before)):
+                continue
+            if current == attestation_inputs(subject_type, code, before, semantic=True):
+                approval.update(fingerprint_version=2, fingerprint=fingerprint(current))
+                break
 
 
 def is_independent(attestation: dict, subject: dict) -> bool:
@@ -174,7 +201,7 @@ def attested(subject_type: str, code: str, snapshot: dict, today: date, days: in
     independent = is_independent(a, snapshot["subject"])
     info = {"attestation": {"by": a.get("actor_name") or a.get("actor_id"), "at": a.get("at"), "independent": independent,
                             "rationale": a.get("rationale")}}
-    if a.get("fingerprint") != fingerprint(attestation_inputs(subject_type, code, snapshot)):
+    if a.get("fingerprint") != fingerprint(attestation_inputs(subject_type, code, snapshot, semantic=a.get("fingerprint_version") == 2)):
         return _res(UNKNOWN, "What this review covered has changed since it was confirmed. It needs reviewing again.", stale=True, **info)
     at = parse_day(a.get("at"))
     if at is None or (today - at).days > days:
@@ -421,8 +448,14 @@ def _forecast_checks(snapshot: dict, required: list[str], today: date, profile: 
     cash_as_of = parse_day(f.get("opening_cash_as_of"))
     if cash_as_of is None:
         return computed, _res(UNKNOWN, "Say what date the opening cash figure is from.")
-    if (today - cash_as_of).days > days["cash_position"]:
-        return computed, _res(UNKNOWN, f"The opening cash figure is more than {days['cash_position']} days old.", stale=True)
+    review = f.get("opening_cash_review") or {}
+    reviewed = parse_day(review.get("reviewed_at"))
+    reviewed_opening = bool(reviewed and 0 <= (today - reviewed).days <= days["cash_position"]
+                            and review.get("reviewed_by") and review.get("rationale")
+                            and review.get("source_date") == f.get("opening_cash_as_of")
+                            and review.get("amount") == f.get("opening_cash"))
+    if (today - cash_as_of).days > days["cash_position"] and not reviewed_opening:
+        return computed, _res(UNKNOWN, f"The opening cash figure is more than {days['cash_position']} days old. Review and confirm it for its recorded date, or update it.", stale=True)
     return computed, _res(PASSED, "Every month is filled in and each month opens on the previous month's close.")
 
 

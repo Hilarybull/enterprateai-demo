@@ -1,4 +1,5 @@
 import { pinnedRate } from "../lib/fx";
+import { unbilledCostOfSales } from "../lib/supplierCosts";
 import { useMemo, useState } from "react";
 
 // Financial overview tiles with a click-to-expand breakdown of the records
@@ -7,6 +8,7 @@ import { useMemo, useState } from "react";
 const st = (v) => String(v || "").toLowerCase().trim();
 const rawAmt = (r) => Number(r?.total_amount || r?.subtotal_amount || r?.amount || 0);
 const expAmt = (e) => Number(e?.price || e?.total_amount || e?.amount || 0);
+const paidExpense = e => Math.min(expAmt(e), Math.max(0,e.payments?.length ? e.payments.reduce((sum,p)=>sum+Number(p.amount||0),0) : e.paid_amount != null ? Number(e.paid_amount) : st(e.status)==="paid" ? expAmt(e) : 0));
 
 // Amount actually received on an invoice, in the invoice's own currency. Recorded payments win,
 // then a partial paid_amount, otherwise a paid invoice is treated as fully received.
@@ -60,20 +62,22 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], f
     };
 
     const active = invoices.filter((i) => !i.archived);
-    const activeExp = expenses.filter((e) => !e.archived);
+    const activeExp = expenses.filter((e) => !e.archived && !["draft","void","voided","cancelled","canceled"].includes(st(e.status)));
     const paid = active.filter((i) => st(i.status) === "paid");
     const delivered = active.filter((i) => st(i.status) === "delivered");
-    const paidExps = activeExp.filter((e) => st(e.status) === "paid");
-    const unpaidExps = activeExp.filter((e) => st(e.status) !== "paid");
+    const paidExps = activeExp.filter((e) => paidExpense(e) > 0);
+    const unpaidExps = activeExp.filter((e) => expAmt(e) > paidExpense(e));
     const partial = paid.filter((i) => receivedOf(i) < rawAmt(i));
     const cosShare = (i) => {
       const total = rawAmt(i);
       return costOfSales(i) * (total > 0 ? receivedOf(i) / total : 1);
     };
+    const unbilledShare = i => unbilledCostOfSales(i, activeExp) * (rawAmt(i)>0 ? receivedOf(i)/rawAmt(i) : 1);
 
     const paidRevenue = paid.reduce((s, i) => s + toWs(receivedOf(i), i.currency, i), 0);
-    const paidExpTotal = paidExps.reduce((s, e) => s + toWs(expAmt(e), e.currency, e), 0);
+    const paidExpTotal = paidExps.reduce((s, e) => s + toWs(paidExpense(e), e.currency, e), 0);
     const paidCoS = paid.reduce((s, i) => s + toWs(cosShare(i), i.currency, i), 0);
+    const unbilledCoS = paid.reduce((s,i)=>s+toWs(unbilledShare(i),i.currency,i),0);
     const revenuePaidTotal = paid.reduce((s, i) => s + toWs(rawAmt(i), i.currency, i), 0);
     const recDeliveredTotal = delivered.reduce((s, i) => s + toWs(rawAmt(i), i.currency, i), 0);
     const recPartialTotal = partial.reduce((s, i) => s + toWs(Math.max(0, rawAmt(i) - receivedOf(i)), i.currency, i), 0);
@@ -111,13 +115,13 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], f
         name: e.vendor_name || e.counterparty_name || e.description || "Expense",
         detail: e.description || e.expense_type || e.item || "Expense",
         date: fmtDate(expDate(e)),
-        amount: -toWs(expAmt(e), e.currency, e),
+        amount: -toWs(paidExpense(e), e.currency, e),
         status: "cash out",
         _d: expDate(e),
       })),
-      ...paid.filter((i) => cosShare(i) > 0).map((i) => ({
-        ...invRow(i, 0), id: `out-cos-${i.id}`, detail: "Cost of sales", date: fmtDate(paidDate(i)),
-        amount: -toWs(cosShare(i), i.currency, i), status: "cash out", partial: false, _d: paidDate(i),
+      ...paid.filter((i) => unbilledShare(i) > 0).map((i) => ({
+        ...invRow(i, 0), id: `out-cos-${i.id}`, detail: "Unlinked cost of sales", date: fmtDate(paidDate(i)),
+        amount: -toWs(unbilledShare(i), i.currency, i), status: "cash out", partial: false, _d: paidDate(i),
       })),
     ].sort((a, b) => new Date(b._d || 0) - new Date(a._d || 0));
 
@@ -138,7 +142,7 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], f
         name: e.vendor_name || e.counterparty_name || e.description || "Expense",
         detail: e.description || e.expense_type || "",
         date: e.due_date ? `Due ${fmtDate(e.due_date)}` : fmtDate(expDate(e)),
-        amount: toWs(expAmt(e), e.currency, e),
+        amount: toWs(Math.max(0,expAmt(e)-paidExpense(e)), e.currency, e),
         status: st(e.status) || "pending",
       })),
       "invoices-overdue": overdue.sort(byRecent((i) => i.due_date)).map((i) => invRow(i, rawAmt(i))),
@@ -146,9 +150,9 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], f
 
     const arr = Number((monthlyRev * 12).toFixed(2));
     const totalRevenue = revenuePaidTotal + recDeliveredTotal;
-    const cashBalance = paidRevenue - paidExpTotal - paidCoS;
+    const cashBalance = paidRevenue - paidExpTotal - unbilledCoS;
     const pendingRec = recDeliveredTotal + recPartialTotal;
-    const pendingPay = unpaidExps.reduce((s, e) => s + toWs(expAmt(e), e.currency, e), 0);
+    const pendingPay = unpaidExps.reduce((s, e) => s + toWs(Math.max(0,expAmt(e)-paidExpense(e)), e.currency, e), 0);
 
     const tiles = [
       { type: "kpi-arr", label: "Annual Recurring Revenue", value: money(arr), sub: "annualised from this month's run rate", tone: "slate",
@@ -158,7 +162,7 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], f
       { type: "kpi-mrr", label: "Monthly run rate", value: money(monthlyRev), sub: "from paid invoices this month", tone: "emerald",
         calc: `Cash received this month from paid invoices = ${money(monthlyRev)}` },
       { type: "cash-balance", label: "Cash", value: money(cashBalance), sub: "paid in − paid out − cost of sales", tone: cashBalance >= 0 ? "emerald" : "rose",
-        calc: `Cash in ${money(paidRevenue)} − expenses paid ${money(paidExpTotal)} − cost of sales ${money(paidCoS)} = ${money(cashBalance)}` },
+        calc: `Cash in ${money(paidRevenue)} − expenses and supplier bills paid ${money(paidExpTotal)} − unlinked cost of sales ${money(unbilledCoS)} = ${money(cashBalance)}. Linked supplier costs are deducted only through their bill payments.` },
       { type: "kpi-cos", label: "Cost of Sales", value: money(paidCoS), sub: "from paid invoices", tone: paidCoS > 0 ? "amber" : "slate",
         calc: `Cost of sales on paid invoices, in proportion to the amount received = ${money(paidCoS)}` },
       { type: "invoices-unpaid", label: "Receivables", value: money(pendingRec), sub: `${delivered.length} delivered · ${partial.length} partial`, tone: pendingRec > 0 ? "amber" : "slate",

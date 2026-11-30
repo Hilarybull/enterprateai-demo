@@ -14,14 +14,16 @@ export default function SupplierBillLink({ item, index, vendors, bills = [], cur
   const due = item.supplier_due_date || vendorDueDate(vendor, issuedAt);
   const dueLabel = due ? new Date(`${due.slice(0, 10)}T12:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "Choose a due date";
   return <div className="w-full min-w-0 space-y-2 text-left">
-    <div className="flex flex-col items-end gap-1">
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {item.vendor_id && <span className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">Supplier bill linked</span>}
       <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}
         className={`min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold ${item.vendor_id ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-violet-200 bg-white text-violet-700"}`}>
-        {item.vendor_id ? "Supplier bill linked" : "Link supplier bill"}
+        {item.vendor_id ? <span className="flex items-center gap-1.5"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15Z" /></svg>Edit supplier bill</span> : "Link supplier bill"}
       </button>
       {!item.vendor_id && <span className="text-[11px] text-slate-500">Cost estimate only</span>}
     </div>
     {editing && <div className="space-y-3 rounded-xl border border-violet-200 bg-white p-3">
+      {item.vendor_id && <p className="text-xs text-slate-500">Change the supplier or due date here. To change the amount, update cost of sales above.</p>}
       <label className="block text-xs font-medium text-slate-700">Vendor / supplier
         <select aria-label={`Supplier for line ${index + 1}`} className="ea-input mt-1" value={item.vendor_id || ""} onChange={e => {
           const next = vendors.find(v => v.id === e.target.value);

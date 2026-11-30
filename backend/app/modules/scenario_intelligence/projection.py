@@ -969,9 +969,12 @@ def current_month_view(state: BusinessStateSnapshot, as_of: date, opening_cash: 
     rest = dict(days=0, revenue=0.0, costs=0.0, profit=0.0)
     total = dict(recorded)
     actual_cash = (rec or {}).get("cash")
+    status_cash = round(actual_cash if actual_cash is not None else opening_cash, 2)
     return dict(month=key, label=as_of.strftime("%b %Y"), as_of=as_of.isoformat(), recorded_so_far=recorded,
                 rest_of_month=rest, month_total=total, cash_today=round(actual_cash if actual_cash is not None else opening_cash, 2),
                 cash_at_month_end=None, basis="actual",
+                state_label=_classify_health_status(recorded["profit"], status_cash, recorded["costs"]),
+                state_basis="Recorded actuals to date; this month is still in progress",
                 explanation=f"Actuals recorded in Business Operations through {as_of.isoformat()}.")
 
 

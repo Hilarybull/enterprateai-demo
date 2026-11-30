@@ -4,6 +4,26 @@ import re
 from datetime import date, timedelta
 
 
+def unbilled_cost_of_sales(invoice: dict, expenses: list[dict]) -> float:
+    """A linked bill supplies cash timing; its invoice cost is not a second payment."""
+    def number(value):
+        try:
+            return max(0, float(value or 0))
+        except (ValueError, TypeError):
+            return 0.0
+    lines = invoice.get("line_items") or invoice.get("items") or []
+    amount = lambda line: number(line.get("qty", line.get("quantity", 1))) * number(line.get("cost_of_sales", line.get("unit_cost_of_sales")))
+    total = number(invoice.get("cost_of_sales")) if invoice.get("cost_of_sales") is not None else sum(amount(line) for line in lines)
+    active = [e for e in expenses if not e.get("archived") and str(e.get("status") or "").lower() not in {"draft", "void", "voided", "cancelled", "canceled"}]
+    linked = sum(amount(line) for line in lines if any(
+        (line.get("supplier_bill_id") and line["supplier_bill_id"] == bill.get("id")) or
+        (invoice.get("id") and bill.get("source_invoice_id") == invoice["id"] and line.get("id") and bill.get("source_line_id") == line["id"])
+        for bill in active))
+    if not lines:
+        linked = sum(number(e.get("price", e.get("amount", e.get("total_amount")))) for e in active if invoice.get("id") and e.get("source_invoice_id") == invoice["id"] and (not e.get("currency") or not invoice.get("currency") or e["currency"] == invoice["currency"]))
+    return max(0, total - linked)
+
+
 def prepare_supplier_costs(patch: dict, stored: dict) -> None:
     financials = patch.get("financials")
     if not isinstance(financials, dict) or not isinstance(financials.get("invoices"), list):

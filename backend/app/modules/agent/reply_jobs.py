@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -13,7 +14,40 @@ from fastapi.encoders import jsonable_encoder
 
 TURN_SECONDS = 180
 _TASKS: set[asyncio.Task] = set()
+_ACTIVE: dict[str, asyncio.Task] = {}
 logger = logging.getLogger(__name__)
+_CURRENT_JOB = contextvars.ContextVar("agent_reply_job", default=None)
+
+
+def current_job(business_id):
+    job = _CURRENT_JOB.get()
+    return job.get("id") if job and not job.get("closed") and job.get("business_id") == business_id else None
+
+
+async def recover_runs(orch, user, business_id, job_id, job):
+    """Recover saved task results, never execute the interrupted request again."""
+    store = getattr(orch.rt,"store",None)
+    if job.get("stop_requested") or not store or not hasattr(store,"list_runs"):
+        return None
+    runs = await store.list_runs(business_id,limit=100)
+    own = [run for run in runs if run.get("business_id") == business_id and run.get("requester_id") == user["id"]]
+    found = [run for run in own if (run.get("state") or {}).get("reply_job_id") == job_id]
+    if not found:
+        # Earlier validation requests predate the durable run association. Only
+        # recover one uniquely matched validation begun during that request.
+        import re
+        from datetime import timedelta
+        if not re.search(r"\b(?:idea\b.*validat\w*|validat\w*\b.*idea)\b",str(job.get("user_message") or ""),re.I):
+            return None
+        since = datetime.fromisoformat(job["created_at"])
+        until = since + timedelta(seconds=TURN_SECONDS+30)
+        found = [run for run in own if run.get("workflow_key") == "idea_validation" and run.get("created_at")
+                 and since <= datetime.fromisoformat(run["created_at"]) <= until]
+        if len(found) != 1:
+            return None
+    from app.modules.agent.router import _public_run
+    results = [{"kind":"workflow","capability":run.get("capability"),"run":_public_run(run)} for run in found]
+    return results[0] if len(results) == 1 else {"kind":"multi","results":results}
 
 
 def _now():
@@ -42,6 +76,19 @@ async def _access(orch, user, business_id):
         raise HTTPException(404, "Conversation not found.")
     if not actor.can_view:
         raise HTTPException(403, "You don't have access to this conversation.")
+
+
+async def _watch_stop(orch, business_id, job_id, task):
+    """A stop accepted by another server process must reach the running worker."""
+    while not task.done():
+        await asyncio.sleep(2)
+        try:
+            data = await orch.rt.business.load(business_id) or {}
+            if ((data.get("agent_reply_jobs") or {}).get(job_id) or {}).get("stop_requested"):
+                task.cancel()
+                return
+        except Exception:
+            logger.debug("Could not check stop request", exc_info=True)
 
 
 async def start(orch, user, body, handler):
@@ -81,6 +128,8 @@ async def start(orch, user, body, handler):
     created = await orch.rt.business.mutate(body.business_id, claim)
     if created:
         async def work():
+            scope={"id":job_id,"business_id":body.business_id,"closed":False}
+            token=_CURRENT_JOB.set(scope)
             try:
                 from app.core.supabase import read_cache
                 # The background turn outlives the HTTP request. Own its read cache,
@@ -95,10 +144,13 @@ async def start(orch, user, body, handler):
             except Exception:
                 logger.exception("Agent reply job %s failed", job_id)
                 saved = {"state": "failed", "message": "I couldn't finish this reply. Your message is saved; please try again."}
+            finally:
+                scope["closed"]=True
+                _CURRENT_JOB.reset(token)
 
             def finish(data):
                 job = (data.get("agent_reply_jobs") or {}).get(job_id)
-                if job:
+                if job and not job.get("stop_requested"):
                     job.update({**saved, "finished_at": _now().isoformat()})
             for attempt in range(3):
                 try:
@@ -111,6 +163,10 @@ async def start(orch, user, body, handler):
                         await asyncio.sleep(0.5 * (attempt + 1))
 
         task = asyncio.create_task(work())
+        watcher = asyncio.create_task(_watch_stop(orch, body.business_id, job_id, task))
+        task.add_done_callback(lambda done: watcher.cancel())
+        _ACTIVE[job_id] = task
+        task.add_done_callback(lambda done: _ACTIVE.pop(job_id, None))
         _TASKS.add(task)
         task.add_done_callback(_TASKS.discard)
     return {"kind": "pending_reply", "job_id": job_id, "business_id": body.business_id}
@@ -139,6 +195,9 @@ async def status(orch, user, business_id, job_id):
     if job.get("state") == "complete":
         return {"state": "complete", "result": job["result"], **context}
     if job.get("state") == "failed" or (_now() - datetime.fromisoformat(job["created_at"])).total_seconds() > TURN_SECONDS + 30:
+        recovered = await recover_runs(orch,user,business_id,job_id,job)
+        if recovered:
+            return {"state":"complete","result":recovered,**context}
         return {"state": "failed", "message": job.get("message") or "The reply was interrupted. Your message is saved; please try again.", **context}
     return {"state": "pending", **context}
 
@@ -146,3 +205,35 @@ async def status(orch, user, business_id, job_id):
 async def status_for_request(orch, user, business_id, request_id):
     """Recover an accepted request even when its POST acknowledgement never reached the browser."""
     return await status(orch, user, business_id, job_id_for(business_id, user["id"], request_id))
+
+
+async def recovered_for_chat(orch,user,business_id,chat_id):
+    """Read completed work behind old interrupted messages in this owner's chat."""
+    await _access(orch,user,business_id)
+    data=await orch.rt.business.load(business_id) or {}
+    found=[]
+    for job_id,job in sorted((data.get("agent_reply_jobs") or {}).items(),key=lambda pair:pair[1].get("created_at") or "",reverse=True):
+        if job.get("user_id") != user["id"] or job.get("chat_id") != chat_id or job.get("stop_requested"):
+            continue
+        if job.get("state") != "failed" and (job.get("state") != "pending" or (_now()-datetime.fromisoformat(job["created_at"])).total_seconds() <= TURN_SECONDS+30):
+            continue
+        result=await recover_runs(orch,user,business_id,job_id,job)
+        if result:
+            found.append({"job_id":job_id,"user_message":job.get("user_message"),"result":result})
+        if len(found) >= 5:
+            break
+    return {"items":found}
+
+
+async def stop(orch, user, business_id, request_id):
+    job_id = job_id_for(business_id, user["id"], request_id)
+    await status(orch, user, business_id, job_id)  # Includes workspace and reply ownership checks.
+    def mark(data):
+        job = (data.get("agent_reply_jobs") or {}).get(job_id)
+        if job and job.get("user_id") == user["id"] and job.get("state") == "pending":
+            job.update(state="failed", stop_requested=True, message="Stopped at your request.", finished_at=_now().isoformat())
+    await orch.rt.business.mutate(business_id, mark)
+    task = _ACTIVE.get(job_id)
+    if task:
+        task.cancel()
+    return {"message": "Stopped. Any changes already completed are kept."}

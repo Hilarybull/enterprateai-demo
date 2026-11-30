@@ -1,5 +1,6 @@
 import UkDateInput from "../UkDateInput";
 import { useState } from "react";
+import useActionProgress from "../../lib/useActionProgress";
 import { getCurrencySymbol } from "../../lib/currencies";
 import { TONE, dateLabel, getPath, milestoneWords, newKey } from "../../lib/readiness";
 
@@ -39,14 +40,15 @@ export function Pill({ tone = "slate", mark, children, className = "" }) {
   );
 }
 
-export function Btn({ kind = "secondary", className = "", ...props }) {
+export function Btn({ kind = "secondary", className = "", children, onClick, busyLabel, ...props }) {
+  const { pending, label, click } = useActionProgress(onClick, children, busyLabel);
   const styles = {
     primary: "bg-brand-600 text-white hover:bg-brand-700 disabled:bg-slate-300",
     secondary: "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200",
     danger: "bg-rose-600 text-white hover:bg-rose-700 disabled:bg-slate-300",
     link: "text-brand-600 underline-offset-2 hover:underline disabled:text-slate-400 !px-0 !py-0",
   };
-  return <button type="button" {...props} className={`rounded-xl px-3.5 py-2 text-sm font-semibold transition disabled:cursor-not-allowed ${styles[kind]} ${className}`} />;
+  return <button type="button" {...props} onClick={click} disabled={props.disabled || pending} aria-busy={pending || undefined} className={`rounded-xl px-3.5 py-2 text-sm font-semibold transition disabled:cursor-not-allowed ${styles[kind]} ${className}`}>{pending ? <span className="inline-flex items-center gap-2"><span aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent" />{label || "Working…"}</span> : children}</button>;
 }
 
 export function Notice({ tone = "slate", children, role = "status", className = "" }) {
@@ -56,8 +58,8 @@ export function Notice({ tone = "slate", children, role = "status", className = 
 function Label({ field, htmlFor, children }) {
   return (
     <label htmlFor={htmlFor} className="block">
-      <span className="text-[13px] font-semibold text-slate-800 dark:text-slate-100">{field.label}</span>
-      {field.help && <span className="mt-0.5 block whitespace-normal break-words text-[12px] text-slate-500 dark:text-slate-400">{field.help}</span>}
+      <span id={`${htmlFor}-label`} className="text-[13px] font-semibold text-slate-800 dark:text-slate-100">{field.label}</span>
+      {field.help && <span id={`${htmlFor}-help`} className="mt-0.5 block whitespace-normal break-words text-[12px] text-slate-500 dark:text-slate-400">{field.help}</span>}
       {children}
     </label>
   );
@@ -119,7 +121,7 @@ function EvidencePick({ common, value, onChange, evidence, upload, label, disabl
 }
 
 function Control({ field, id, value, onChange, disabled, data, selfId, evidence, upload = null, uploadLabel = "" }) {
-  const common = { id, disabled, className: `mt-1 ${inputClass}` };
+  const common = { id, disabled, "aria-labelledby": `${id}-label`, ...(field.help ? {"aria-describedby":`${id}-help`} : {}), className: `mt-1 ${inputClass}` };
   switch (field.type) {
     case "textarea":
       return <textarea {...common} rows={3} value={value ?? ""} onChange={(e) => onChange(e.target.value)} />;

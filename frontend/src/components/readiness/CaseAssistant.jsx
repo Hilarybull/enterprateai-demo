@@ -3,6 +3,7 @@
 // after, what to do next), and beside it the business, the score, recent activity and quick actions. Everything shown comes
 // from the case and the business's own records; nothing is invented, and nothing is used before the owner approves it.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ChatMessageInput from "../ChatMessageInput";
 import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiRequest } from "../../api/client";
@@ -2506,7 +2507,7 @@ export default function CaseAssistant({ businessId, feature, subject, steps = []
             <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12.5l-8.5 8.5a6 6 0 01-8.5-8.5l9-9a4 4 0 015.7 5.7l-9 9a2 2 0 01-2.8-2.8l8.3-8.3" /></svg>
           </button>
           <label className="sr-only" htmlFor="case-assistant-input">Message</label>
-          <input ref={input} id="case-assistant-input" value={text} onChange={(e) => setText(e.target.value)} placeholder={editing ? `What should change in ${editing.title}?` : "Ask EnterprateAI anything…"} maxLength={2000}
+          <ChatMessageInput ref={input} id="case-assistant-input" value={text} onChange={(e) => setText(e.target.value)} placeholder={editing ? `What should change in ${editing.title}?` : "Ask EnterprateAI anything…"} maxLength={2000}
             className="min-w-0 flex-1 bg-transparent py-1.5 text-[15px] text-slate-900 outline-none placeholder:text-slate-400 dark:text-slate-100" />
           <button type="submit" aria-label="Send" disabled={!text.trim()} className="rounded-xl bg-brand-600 p-2 text-white hover:bg-brand-700 disabled:bg-brand-200">
             <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor"><path d="M3 20l18-8L3 4v6l12 2-12 2z" /></svg>

@@ -887,6 +887,7 @@ export function RecordModal({ mode, type, record, customers, vendors = [], suppl
       id: record?.id || newRecordId(),
       customer_name: record?.customer_name || record?.recipient || record?.counterparty_name || "",
       vendor_name: record?.vendor_name || record?.party_name || record?.counterparty_name || "",
+      vendor_id: record?.vendor_id || "",
       expense_type: expenseType(record),
       expense_type_other: record?.expense_type_other || (expenseType(record) === "other" ? record?.category || "" : ""),
       employee_id: record?.employee_id || "",
@@ -932,7 +933,11 @@ export function RecordModal({ mode, type, record, customers, vendors = [], suppl
     const item = product
       ? { id: Math.random().toString(36).slice(2), description: product.name || "", qty: "1", unit_price: String(Math.max(0, Number(product.base_price || 0) - Number(product.discount || 0))), cost_of_sales: String(Number(product.cost_of_sales || product.unit_cost || 0)) }
       : { id: Math.random().toString(36).slice(2), description: "", qty: "1", unit_price: "", cost_of_sales: "" };
-    setForm(f => ({ ...f, line_items: [...(f.line_items || []), item] }));
+    setForm(f => {
+      const lines = f.line_items || [];
+      const blank = product ? lines.findIndex(line=>!String(line.description || "").trim() && !Number(line.unit_price || 0) && !Number(line.cost_of_sales || 0) && Number(line.qty || 1) === 1 && !line.vendor_id && !line.supplier_bill_id) : -1;
+      return {...f,line_items:blank >= 0 ? lines.map((line,index)=>index===blank ? {...item,id:line.id || item.id} : line) : [...lines,item]};
+    });
     setCataloguePicker(false);
     setCatalogueSearch("");
   }
@@ -978,6 +983,7 @@ export function RecordModal({ mode, type, record, customers, vendors = [], suppl
         saved.party_name = saved.employee_name;
         saved.party_type = "employee";
         saved.vendor_name = "";
+        saved.vendor_id = "";
       } else {
         saved.employee_id = ""; saved.employee_name = "";
       }
@@ -1682,7 +1688,15 @@ ${form.notes ? `<!-- NOTES -->
             {form.expense_type === "staff_payments" ? <Field label="Employee">
               {isView ? <div className="text-sm font-medium text-slate-900">{expenseParty(form, employees)}</div> : <><select aria-label="Employee" className="ea-input" value={form.employee_id} onChange={e => { const employee = employees.find(emp => emp.id === e.target.value); const pay = monthlyEmployeePay(employee, form.currency || wsIso, employeeFx.rates); setForm(f => ({ ...f, employee_id: e.target.value, employee_name: employee?.name || "", amount: pay != null ? String(pay) : "" })); }}><option value="">Select an employee</option>{employees.filter(e => !e.archived || e.id === form.employee_id).map(e => <option key={e.id} value={e.id}>{e.name}{e.archived ? " (archived)" : ""}</option>)}{form.employee_id && !employees.some(e => e.id === form.employee_id) ? <option value={form.employee_id}>{form.employee_name || "Former employee"}</option> : null}</select><p className="mt-1 text-xs text-slate-500">{form.employee_id && monthlyEmployeePay(employees.find(e => e.id === form.employee_id), form.currency || wsIso, employeeFx.rates) == null ? "No converted salary available yet. Enter the payment amount in the selected expense currency. " : ""}From <a href="/catalogue?tab=employees" className="text-indigo-600 underline">Employees in Master records</a>.</p></>}
             </Field> : <Field label="Vendor / Supplier">
-              {isView ? <div className="text-sm font-medium text-slate-900">{form.vendor_name || "—"}</div> : <TextInput aria-label="Vendor / Supplier" value={form.vendor_name} onChange={set("vendor_name")} placeholder="Vendor name" />}
+              {isView ? <div className="text-sm font-medium text-slate-900">{form.vendor_name || "—"}</div> : <div className="space-y-2">
+                <select aria-label="Vendor / Supplier" className="ea-input" value={form.vendor_id} onChange={event=>{const vendor=vendors.find(v=>v.id===event.target.value);setForm(f=>({...f,vendor_id:event.target.value,vendor_name:vendor?.name || vendor?.vendor_name || "",due_date:vendor ? vendorDueDate(vendor,f.issued_at || f.date || new Date().toISOString().slice(0,10)) || f.due_date : f.due_date}));}}>
+                  <option value="">{form.vendor_name ? "Use the entered supplier name" : "Select a vendor / supplier"}</option>
+                  {vendors.filter(v=>!v.archived || v.id===form.vendor_id).map(v=><option key={v.id} value={v.id}>{v.name || v.vendor_name}{v.archived ? " (archived)" : ""}</option>)}
+                  {form.vendor_id && !vendors.some(v=>v.id===form.vendor_id) && <option value={form.vendor_id}>{form.vendor_name || "Saved supplier"}</option>}
+                </select>
+                {!form.vendor_id && <TextInput aria-label="Other supplier name" value={form.vendor_name} onChange={set("vendor_name")} placeholder="Or enter another supplier name" />}
+                <p className="text-xs text-slate-500">From Vendors in Master records. The due date uses their payment terms and can be changed.</p>
+              </div>}
             </Field>}
             <Field label="Reference">
               {isView ? <div className="text-sm text-slate-900">{form.reference || "—"}</div> :

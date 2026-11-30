@@ -222,6 +222,8 @@ def create_app() -> FastAPI:
     async def shutdown():
         from app.modules.agent.reply_jobs import drain as drain_replies
         await drain_replies()
+        from app.modules.agent.readiness_packs import drain as drain_packs
+        await drain_packs()
         from app.shared.telemetry_outbox import stop as stop_telemetry
         await stop_telemetry()
         stop_agent_scheduler()

@@ -284,7 +284,9 @@ def _terms_text(rec: dict) -> str:
 
 async def read_catalogue(tc: ToolContext, a: dict) -> dict:
     data = await tc.data()
-    return {"products": [{"id": p.get("id"), "name": p["name"], "unit_price": product_price(p), "unit_cost": product_cost(p)} for p in _products(data)]}
+    return {"products": [{"id": p.get("id"), "name": p["name"], "unit_price": product_price(p), "unit_cost": product_cost(p),
+                          "cost_known":any(p.get(key) not in (None,"") for key in ("cost_of_sales","unit_cost")),
+                          **{key:p[key] for key in ("vendor_id","supplier_due_date","supplier_link") if key in p}} for p in _products(data)]}
 
 
 async def read_price(tc: ToolContext, a: dict) -> dict:
@@ -963,6 +965,7 @@ async def create_invoice(tc: ToolContext, a: dict) -> dict:
             "customer_email": str(customer.get("email") or on_file.get("email") or "").strip(),
             "line_items": [{"id": new_id()[:8], "description": str(i["name"]).strip(), "qty": str(i["quantity"]), "unit_price": str(bz.money(i["unit_price"])),
                             "cost_of_sales": str(bz.money(i.get("unit_cost") or 0)), "product_id": i.get("product_id"),
+                            **{key:i[key] for key in ("vendor_id","supplier_due_date","supplier_link") if i.get(key)},
                             **({"price_source": i["price_source"]} if i.get("price_source") else {})} for i in items],
             "description": ", ".join(str(i["name"]).strip() for i in items), "vat_rate": float(a.get("vat_rate") or 0),
             "cost_of_sales": bz.money(sum(float(i["quantity"]) * float(i.get("unit_cost") or 0) for i in items)),
@@ -981,6 +984,11 @@ async def create_invoice(tc: ToolContext, a: dict) -> dict:
             raise ToolStop("missing_pricing", "The invoice must come to more than 0.")
         rec.update({"subtotal_amount": amounts["subtotal"], "amount": amounts["total"], "total_amount": amounts["total"]})
         invoices.append(rec)
+        if any(line.get("vendor_id") for line in rec["line_items"]):
+            from app.shared.supplier_costs import prepare_supplier_costs
+            patch={"financials":{"invoices":[rec],"expenses":(data.get("financials") or {}).get("expenses") or []}}
+            prepare_supplier_costs(patch,data_now)
+            data["financials"]["expenses"]=patch["financials"].get("expenses",[])
         return {"invoice_id": rec["id"], "reference": reserved, "created": True, "total": amounts["total"]}
 
     return await tc.mutate(_apply)

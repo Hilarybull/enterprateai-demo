@@ -24,6 +24,15 @@ def talk(world, monkeypatch):
     env, store, client, who = world
     who["user"] = OWNER
     env.meter.plans[OWNER] = "decision_engine"      # launch Do all for me is Decision Engine and above (31 Oct)
+    # These scenarios exercise paid confirmation; free starts have separate tests.
+    from app.modules.agent import goal_router
+    original_quote = goal_router._premium_quote
+    async def paid_quote(*args,**kwargs):
+        quote = await original_quote(*args,**kwargs)
+        if quote.get("allowed") and not quote.get("reuse"):
+            quote = {**quote,"max":60}
+        return quote
+    monkeypatch.setattr(goal_router,"_premium_quote",paid_quote)
     model = _Model()
     monkeypatch.setattr(research, "_default_llm", lambda *_a, **_k: model)
     ask = lambda text, **kw: client.post("/agent/requests", json={"business_id": "A", "text": text, "source_channel": "text", **kw}).json()      # noqa: E731

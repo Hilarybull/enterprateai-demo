@@ -151,6 +151,13 @@ async def _record_signup_choices(user_id: str, *, opted_in: bool, timezone_name:
 
 
 async def _mark_verified(user_id: str) -> None:
+    # Prepare the shared account wallet before the first signed-in page loads.
+    # Balance/task entry points retry safely if provisioning is temporarily unavailable.
+    try:
+        from app.modules.credits.service import ensure_wallet
+        await ensure_wallet(user_id)
+    except Exception:
+        logger.warning("Welcome credits provisioning will retry for %s", user_id, exc_info=True)
     try:
         await sb_update("users", filters=[("id", "eq", user_id)], payload={"verified_at": datetime.now(timezone.utc).isoformat()})
     except Exception as exc:      # noqa: BLE001

@@ -222,3 +222,26 @@ def test_empty_handler_result_is_recoverable_failure_instead_of_a_silent_success
         assert result["state"] == "failed" and result["user_message"] == body.text
         assert "result" not in result
     asyncio.run(scenario())
+
+
+def test_stop_cancels_pending_work_and_cannot_overwrite_the_stopped_result():
+    async def scenario():
+        orch, user = world()
+        begun, cancelled = asyncio.Event(), asyncio.Event()
+        body = AgentRequestIn(business_id="business", text="Draft this", client_request_id="stop-me", defer_reply=True)
+        async def handler(*args):
+            begun.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        result = await reply_jobs.start(orch, user, body, handler)
+        await begun.wait()
+        with pytest.raises(HTTPException):
+            await reply_jobs.stop(orch, {"id":"other"}, "business", "stop-me")
+        await reply_jobs.stop(orch, user, "business", "stop-me")
+        await asyncio.gather(*list(reply_jobs._TASKS))
+        assert cancelled.is_set()
+        saved = await reply_jobs.status(orch, user, "business", result["job_id"])
+        assert saved["state"] == "failed" and saved["message"] == "Stopped at your request."
+    asyncio.run(scenario())

@@ -1041,11 +1041,21 @@ class Orchestrator:
                 return {"kind": "needs_input", "capability": capability, "message": f"You already have a draft: “{twin['title']}”. Open it, or write a new one?",
                         "fields": [{"key": "existing_plan", "label": "Open it, or write a new one?", "type": "choice", "required": True, "default": "open",
                                     "options": [{"value": "open", "label": "Open it"}, {"value": "new", "label": "Write a new one"}]}]}
+        if capability == "funding_pack_draft":
+            from app.modules.agent.readiness_bundle import paid
+            from app.modules.readiness.service import service_for
+            bundle_data = await self.rt.business.load(req.business_id) or {}
+            bundle_svc = service_for(self)
+            picks = await bundle_svc.dashboard_summaries(req.business_id, bundle_data, actor, self.rt.clock())
+            case_id = str((req.params or {}).get("case_id") or (picks.get("funding") or {}).get("case_id") or "")
+            req.params = {**(req.params or {}), "case_id": case_id, "bundle_included": bool(case_id and paid(bundle_data, case_id))}
         if capability in agent_config.SELF_PRICED and not req.confirmed and req.source_channel in ("text", "voice", "ui_action"):
             feature = agent_config.feature_of(capability)
             if capability == "idea_validation" and req.params.get("depth") == "comprehensive":
                 feature = "idea_validation_comprehensive"
             price = int(await self.rt.meter.cost(feature)) if feature else 0
+            if capability == "funding_pack_draft" and req.params.get("bundle_included"):
+                price = 0
             if price > 0:
                 balance = await self.rt.meter.balance(req.requesting_actor_id)
                 about = await self._about_for_price(req)
@@ -1545,6 +1555,10 @@ class Orchestrator:
             "current_step": wf.steps[0].key, "seq": 0, "wake_at": None, "summary": None, "next_action": None,
             "pending_question": None, "error": None, "created_at": now, "updated_at": now, "completed_at": None,
         }
+        from app.modules.agent.reply_jobs import current_job
+        reply_job_id = current_job(req.business_id)
+        if reply_job_id:
+            run["state"]["reply_job_id"] = reply_job_id
         run = await self.rt.store.create_run(run)
         await self._audit(run, "workflow_started", actor.user_id, {"goal": run["goal"], "plan": ent["plan"],
                                                                  "recommendation_id": req.recommendation_id})
@@ -2018,6 +2032,15 @@ class Orchestrator:
                            + (f"It needs: {run['pending_question']['question']}" if run.get("pending_question") else "Review its current state."))
         now = self.rt.clock().isoformat()
         if approve:
+            needed = (run.get("state") or {}).get("email_needed")
+            if needed and not (approval.get("payload") or {}).get("to_email"):
+                question = {"question": "What is the customer's email address? Nothing has been sent yet.",
+                            "fields": [{"key":"customer_email", "label":"Customer email", "type":"email", "required":True}]}
+                await self._supersede(run, [approval], user_id, "email_needed")
+                current = await self.rt.store.update_run(run_id, {"status":RUN_RUNNING, "substatus":SUB_WAITING_INFO,
+                    "pending_question":question, "state":run["state"]})
+                return {"run":current, "approval":approval, "changed":False,
+                        "message":"Nothing has been sent yet. What is the customer's email address?"}
             check, why = await self._check_current(run, approval, actor)
             if check == "changed":
                 await self._supersede(run, [approval], user_id, "payload_mismatch")

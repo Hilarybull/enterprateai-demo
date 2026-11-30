@@ -109,7 +109,14 @@ def test_a_what_if_runs_on_the_figures_the_risk_check_read(world, open_plan, mon
     from app.modules.agent import figures
     f = figures.of(env.businesses["A"]["data"])
     filled = __import__("asyncio").run(si.shared_state({"id": OWNER, "email": OWNER}, "A", BusinessStateSnapshot(**EMPTY)))
-    assert (filled.revenue_monthly, filled.expenses_monthly, filled.starting_cash, filled.top_client_share_pct) == (f["revenue_monthly"], f["costs_monthly"], f["cash"], 100.0)
+    from datetime import datetime, timezone
+    from app.modules.scenario_intelligence import records
+    recorded = records.build(env.businesses["A"]["data"], datetime.now(timezone.utc).date())
+    # The audited baseline uses completed invoice-date months; this month's
+    # receipts remain in current actuals and cash rather than forecast revenue.
+    assert filled.revenue_monthly == recorded["levels"]["revenue_monthly"]
+    assert filled.expenses_monthly == recorded["levels"]["expenses_monthly"]
+    assert filled.starting_cash == f["cash"] and filled.top_client_share_pct == 100.0
     # The baseline table opens on that cash, not on £0 (the owner, 9 Nov: a £300 part payment showed as £0)
     assert base.json()["starting_cash"] == f["cash"] and f["cash"] != 0
 

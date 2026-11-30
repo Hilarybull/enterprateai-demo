@@ -13,10 +13,11 @@ it('keeps supplier links optional and defaults a linked bill from vendor terms',
  fireEvent.click(screen.getByText('Save Changes'));
  expect(save.mock.calls[0][0].line_items[0]).toMatchObject({vendor_id:'v',supplier_due_date:'2026-12-26',cost_of_sales:300});
 });
-it('opens trial features and locks every module after expiry',()=>{
+it('keeps free modules available after expiry while paid modules stay gated',()=>{
  expect(planHasModuleAccess('explorer','simulation','trial')).toBe(true);
  expect(hasPaidAccess('explorer','trial')).toBe(true);
- expect(planHasModuleAccess('explorer','financials','expired')).toBe(false);
+ expect(planHasModuleAccess('explorer','financials','expired')).toBe(true);
+ expect(planHasModuleAccess('explorer','integrations','expired')).toBe(false);
  expect(accessLabel({access_source:'14-day trial'})).toContain('all features');
 });
 it('saves employee salary, frequency and benefits with the employee',async()=>{

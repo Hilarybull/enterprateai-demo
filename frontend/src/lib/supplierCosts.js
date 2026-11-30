@@ -10,6 +10,26 @@ export function vendorDueDate(vendor, issuedAt = todayLocal()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
 }
 
+export function unbilledCostOfSales(invoice, expenses = []) {
+  const lines = invoice.line_items || invoice.items || [];
+  const total = Math.max(0, Number(invoice.cost_of_sales ?? lines.reduce((sum,line)=>sum+Number(line.qty ?? line.quantity ?? 1)*Number(line.cost_of_sales ?? line.unit_cost_of_sales ?? 0),0)) || 0);
+  const active = expenses.filter(e=>!e.archived && !["draft","void","voided","cancelled","canceled"].includes(String(e.status||"").toLowerCase()));
+  let linked = lines.reduce((sum,line)=>{
+    const bill = active.find(e=>(line.supplier_bill_id && e.id===line.supplier_bill_id) || (invoice.id && e.source_invoice_id===invoice.id && line.id && e.source_line_id===line.id));
+    return sum+(bill ? Math.max(0,Number(line.qty ?? line.quantity ?? 1)*Number(line.cost_of_sales ?? line.unit_cost_of_sales ?? 0)) : 0);
+  },0);
+  if (!lines.length) linked=active.filter(e=>invoice.id && e.source_invoice_id===invoice.id && (!e.currency || !invoice.currency || e.currency===invoice.currency)).reduce((sum,e)=>sum+Number(e.price ?? e.amount ?? e.total_amount ?? 0),0);
+  return Math.max(0,total-linked);
+}
+
+export function linkedInvoiceCost(expense, invoices = []) {
+  const invoice = invoices.find(i=>!i.archived && i.id && i.id===expense.source_invoice_id);
+  if (!invoice) return false;
+  const lines=invoice.line_items || [];
+  const line=lines.find(li=>li.supplier_bill_id===expense.id || (expense.source_line_id && li.id===expense.source_line_id));
+  return line ? Number(line.cost_of_sales||0)>0 : Number(invoice.cost_of_sales||0)>0;
+}
+
 export function linkSupplierCosts(invoice, expenses, vendors) {
   let next = [...expenses];
   const lines = (invoice.line_items || []).map(line => {

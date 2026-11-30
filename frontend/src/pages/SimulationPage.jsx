@@ -404,6 +404,7 @@ export default function SimulationPage() {
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [creditModal, setCreditModal] = useState(null);
   const [autoProjectionLoading, setAutoProjectionLoading] = useState(false);
+  const [baselineProblem, setBaselineProblem] = useState("");
   const [scenarioRunningId, setScenarioRunningId] = useState(null);
   const [error, setError] = useState(null);
   // QA PF4: nothing on record to project: what is missing, and the owner's own figures offered as an estimate.
@@ -736,6 +737,7 @@ export default function SimulationPage() {
       setActionLoading(true);
     }
     setError(null);
+    setBaselineProblem("");
     try {
       validateSimulationInputs({ timeline_months: monthsOverride ?? manualTimelineMonths });
       validateSimulationSettings(projectionSettings, monthsOverride ?? manualTimelineMonths);
@@ -746,7 +748,7 @@ export default function SimulationPage() {
         timeline_months: Number(monthsOverride ?? manualTimelineMonths),
         state: runState,
         parameters: useEstimate ? { use_estimate: true } : {}
-      });
+      }, { timeoutMs: 120000 });
       setInsufficient(null);
       const projectionPayload = {
         scenario_run_id: res?.projection_id,
@@ -773,8 +775,8 @@ export default function SimulationPage() {
       const why = refusalOf(e);
       if (why?.error === "INSUFFICIENT_DATA") {
         setInsufficient({ ...why, retry: () => runDoNothing(monthsOverride, setAsActive, false, true) });
-      } else if (!silent) {
-        setError(refusalMessage(e, "Projection failed. Nothing was charged."));
+      } else {
+        setBaselineProblem(refusalMessage(e, "The baseline could not load. Please try again."));
       }
     } finally {
       if (silent) {
@@ -808,7 +810,8 @@ export default function SimulationPage() {
 
   useEffect(() => {
     if (!canRun || tab !== "adaptive") return;
-    if (loading || !workspaceLoaded) return;
+    if (!workspaceLoaded || !stateSnapshot) return;
+    // Baseline loading is independent of optional risk/recommendation requests.
     // Always re-run when the snapshot hash changes — data has genuinely changed
     if (snapshotHash === lastSnapshotHashRef.current) return;
     lastSnapshotHashRef.current = snapshotHash;
@@ -1247,7 +1250,12 @@ export default function SimulationPage() {
               subtitle={autoProjectionLoading ? "Updating baseline projection." : undefined}
             >
               <ForecastArchive key={businessId} businessId={businessId} tenantId={tenantId} state={runState} />
-              <ScenarioOutput
+              {baselineProblem && <div role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+                <p>{baselineProblem}</p>
+                <Button className="mt-3" variant="secondary" disabled={autoProjectionLoading || actionLoading} onClick={() => runDoNothing(6, false, true)}>Retry baseline</Button>
+              </div>}
+              {autoProjectionLoading && !projectionRun && <p role="status" className="py-8 text-center text-sm text-slate-500">Preparing your baseline from your business records…</p>}
+              {(projectionRun || (!autoProjectionLoading && !baselineProblem)) && <ScenarioOutput
                 activeRun={projectionRun}
                 timeline={projectionTimeline}
                 currency={currency}
@@ -1257,12 +1265,14 @@ export default function SimulationPage() {
                 hideDecision
                 maxTimelineRows={6}
                 stateSnapshot={stateSnapshot}
-              />
+              />}
             </SectionCard>
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+          <details className="rounded-2xl border border-slate-200 bg-white p-4" data-simulation-extras>
+          <summary className="cursor-pointer text-sm font-semibold text-slate-800">Explore risks, scenarios and run history</summary>
+          <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-3">
             {canSimFeature("risk_detection") && (
               <SectionCard
                 title={
@@ -1431,6 +1441,9 @@ export default function SimulationPage() {
             </SectionCard>
           </div>
 
+          </details>
+          <details className="rounded-2xl border border-slate-200 bg-white p-4" data-simulation-settings>
+          <summary className="cursor-pointer text-sm font-semibold text-slate-800">Business figures and advanced settings</summary>
           <SectionCard
             title={<div className="flex items-center gap-2"><span>Business settings and the figures used</span><InfoTip text="Used in every projection and scenario. Most come from your records automatically; set the rest here once." /></div>}
             subtitle={`${Object.keys(projectionSettingsForState(projectionSettings)).length} setting(s) set. They apply to every run, with and without the change.`}
@@ -1490,8 +1503,7 @@ export default function SimulationPage() {
               </div>
             </div>
           </SectionCard>
-
-
+          </details>
         </div>
       ) : null}
 
@@ -1762,7 +1774,7 @@ export default function SimulationPage() {
                   <table className="min-w-full text-xs">
                     <thead className="bg-slate-50 text-slate-500">
                       <tr>
-                        {["Month","Revenue","Receivables","Expenses","Cost of sales","Total costs","Gross Profit","Gross Margin %","Cum. Profit","Cash balance","Status"].map((h) => (
+                        {["Month","Revenue","Receivables","Expenses","Total costs","Gross Profit","Gross Margin %","Cum. Profit","Cash balance","Status"].map((h) => (
                           <th key={h} className="px-3 py-2 text-left font-semibold whitespace-nowrap">{h}</th>
                         ))}
                       </tr>
@@ -1775,8 +1787,7 @@ export default function SimulationPage() {
                             <td className="px-3 py-2 font-semibold text-slate-700 whitespace-nowrap">{label}</td>
                             <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.revenue, currency)}</td>
                             <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(row.accruals, currency)}</td>
-                            <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.expenses, currency)}</td>
-                            <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.cost_of_sales, currency)}</td>
+                            <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(Number(row.expenses || 0) + Number(row.cost_of_sales || 0), currency)}</td>
                             <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.costs, currency)}</td>
                             <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.gross_profit, currency)}</td>
                             <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{row.gross_margin_pct != null ? `${row.gross_margin_pct}%` : "—"}</td>
@@ -2040,7 +2051,7 @@ function scenarioAssumptions(templateId, largestClient, manualParams, months) {
     case "tmpl_revenue_drop":
       return [
         `Revenue drop: ${Number(manualParams?.revenue_drop_pct ?? 0).toFixed(2)}%.`,
-        "Cost of sales falls with revenue in this scenario.",
+        "Direct expenses fall with revenue in this scenario.",
       ];
     case "tmpl_payment_delay":
       return [
@@ -2388,6 +2399,8 @@ export function ScenarioOutput({
         <div className="text-xs font-semibold uppercase tracking-wide text-indigo-600">Your results at a glance</div>
         <div className="mt-1 text-xl font-semibold text-slate-900">{activeRun.scenario_name}</div>
         <p className="mt-2 text-sm text-slate-600">{isProjection(activeRun) ? "Where your business could be heading if things continue as they are." : "See how this change could affect your business."}</p>
+        <details className="mt-3" data-summary-details>
+          <summary className="cursor-pointer font-medium text-indigo-700">Charts and summary figures</summary>
         {timelineRows.length ? (
           <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
             {[
@@ -2399,11 +2412,140 @@ export function ScenarioOutput({
           </div>
         ) : null}
         {!hideTimelineAndMeaning ? <CashOutlookChart rows={timelineRows} currency={currency} monthLabel={formatMonthLabel} /> : null}
+        </details>
         {!hideTimelineAndMeaning ? <div className="mt-4 rounded-xl bg-white/80 p-4 text-sm leading-6 text-slate-700"><div className="mb-1 font-semibold text-slate-900">What this means for you</div><p>{scenarioMeaning.split(". ")[0]}.</p><details className="mt-2"><summary className="cursor-pointer font-medium text-indigo-700">Read the full explanation</summary><p className="mt-2">{scenarioMeaning}</p></details></div> : null}
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
-        <div className="text-base font-semibold text-slate-900">How much can you rely on this?</div>
+      {!hideTimelineAndMeaning && timeline?.length ? (
+        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+          <div className="px-4 pt-4 pb-3">
+            <div className="text-base font-semibold text-slate-900">Your month-by-month outlook</div><p className="mt-1 text-sm text-slate-500">Follow your sales, costs and available cash over time.</p>
+            {isTrimmed ? <div className="mt-1 text-xs text-slate-500">Showing first {maxTimelineRows} months.</div> : null}
+            {projectionSummary?.current_month ? (
+              <details className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700" data-current-month>
+                <summary className="cursor-pointer font-semibold text-slate-800">This month ({projectionSummary.current_month.label})</summary>
+                <div className="mt-1 grid grid-cols-1 gap-1 sm:grid-cols-3">
+                  <div><span className="text-slate-500">Recorded so far: </span>revenue {formatCurrency(projectionSummary.current_month.recorded_so_far.revenue, currency)} · costs {formatCurrency(projectionSummary.current_month.recorded_so_far.costs, currency)}</div>
+                  <div><span className="text-slate-500">Actual profit so far: </span>{formatCurrency(projectionSummary.current_month.recorded_so_far.profit, currency)}</div>
+                  <div>Actuals only · forecasts start next month.</div>
+                </div>
+                <div className="mt-1"><span className="text-slate-500">Recorded cash today: </span>{formatCurrency(projectionSummary.current_month.cash_today, currency)}</div>
+                <div className="mt-1 text-slate-500">{projectionSummary.current_month.recorded_so_far.source}. {projectionSummary.current_month.explanation}</div>
+              </details>
+            ) : null}
+          </div>
+          <p className="px-4 pb-3 text-xs text-slate-500 sm:hidden">Swipe across the table to see every figure.</p>
+          <div className="max-w-full overflow-x-auto border-t border-slate-100" role="region" aria-label="Detailed monthly forecast" tabIndex={0}>
+            <table className="min-w-full text-xs">
+              <thead className="bg-slate-50 text-slate-500">
+                <tr>
+                  <th scope="col" className="sticky left-0 z-10 bg-slate-50 px-3 py-3 text-left font-semibold whitespace-nowrap">
+                    <div className="flex items-center gap-1.5">
+                      <span>Month</span>
+                      <InfoTip text="The specific month being projected." />
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span>Revenue</span>
+                      <InfoTip text="Expected earnings from sales made this month (on paper)." />
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span>Receivables</span>
+                      <InfoTip text="Outstanding payments owed to you by customers." />
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span>Expenses</span>
+                      <InfoTip text="All expenses, including direct costs to deliver your products or services. Linked supplier bills are counted once." />
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span>Total costs</span>
+                      <InfoTip text="Total expenses and any other costs included in this scenario." />
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span>Gross Profit</span>
+                      <InfoTip text="Sales income minus the direct cost to deliver it." />
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span>Gross Margin %</span>
+                      <InfoTip text="Percentage of sales income kept after direct costs." />
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span>Cum. Profit</span>
+                      <InfoTip text="Running total of profit after all costs since month 1. It goes down in a month that loses money." />
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span>Cash balance</span>
+                      <InfoTip text="Actual money in your bank account — paid revenue in, paid costs out." />
+                    </div>
+                  </th>
+                  <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
+                    <div className="flex items-center gap-1.5">
+                      <span>Status</span>
+                      <InfoTip text="How many months of costs your cash covers, and whether the month makes money: Stable, Tight, Under stress, At risk or Overdrawn. Hover a status for what it means." />
+                    </div>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {projectionSummary?.current_month ? (
+                  <tr className="border-t border-slate-100 bg-slate-50/70" data-current-month-row
+                    title="Recorded Business Operations actuals; no forecast for this month">
+                    <td className="sticky left-0 z-10 bg-slate-50 px-3 py-3 font-semibold text-slate-700 whitespace-nowrap">{projectionSummary.current_month.label} <span className="ml-1 rounded-full bg-indigo-100 px-2 py-1 text-[11px] text-indigo-700">Actual to date</span></td>
+                    {["revenue", "receivables", "expenses", "costs", "gross_profit"].map(key => <td key={key} className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(key === "expenses" ? Number(projectionSummary.current_month.recorded_so_far.expenses || 0) + Number(projectionSummary.current_month.recorded_so_far.cost_of_sales || 0) : projectionSummary.current_month.recorded_so_far[key], currency)}</td>)}
+                    <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{projectionSummary.current_month.recorded_so_far.gross_margin_pct != null ? `${projectionSummary.current_month.recorded_so_far.gross_margin_pct}%` : "—"}</td>
+                    <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(projectionSummary.current_month.recorded_so_far.profit, currency)}</td>
+                    <td className="px-3 py-2 text-right font-semibold whitespace-nowrap text-slate-700">{formatCurrency(projectionSummary.current_month.cash_today, currency)}</td>
+                    <td className="px-3 py-2 text-left text-slate-700 whitespace-nowrap" title={projectionSummary.current_month.state_basis || "Based on recorded actuals to date"}>{statusOf(projectionSummary.current_month.state_label)[0]}</td>
+                  </tr>
+                ) : null}
+                {timelineRows.map((row) => {
+                  return (
+                    <tr key={row.month_index} className="border-t border-slate-100 hover:bg-slate-50/50">
+                      <td className="sticky left-0 z-10 bg-white px-3 py-3 font-semibold text-slate-700 whitespace-nowrap">{formatMonthLabel(row.month_index)}</td>
+                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.revenue, currency)}</td>
+                      <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(row.accruals, currency)}</td>
+                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(Number(row.expenses || 0) + Number(row.cost_of_sales || 0), currency)}</td>
+                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.costs, currency)}</td>
+                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.gross_profit, currency)}</td>
+                      <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{row.gross_margin_pct != null ? `${row.gross_margin_pct}%` : "—"}</td>
+                      <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(row._cumGross, currency)}</td>
+                      <td className={`px-3 py-2 text-right font-semibold whitespace-nowrap ${row._cash > 0 ? "text-emerald-600" : row._cash < 0 ? "text-rose-600" : "text-slate-700"}`}>{formatCurrency(row._cash, currency)}</td>
+                      <td className="px-3 py-2 text-left text-slate-500 whitespace-nowrap">
+                        {row.state_label ? (
+                          <span title={statusOf(row.state_label)[1]} data-status={String(row.state_label).toLowerCase()} className={`cursor-help rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${String(row.state_label).toLowerCase().includes("stable") ? "bg-emerald-50 text-emerald-700" :
+                            String(row.state_label).toLowerCase().includes("risk") || String(row.state_label).toLowerCase().includes("stress") || String(row.state_label).toLowerCase().includes("critical") ? "bg-rose-50 text-rose-700" :
+                              "bg-slate-100 text-slate-600"
+                            }`}>
+                            {statusOf(row.state_label)[0]}
+                          </span>
+                        ) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
+      <details className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5" data-analysis-details>
+        <summary className="cursor-pointer text-base font-semibold text-slate-900">How much can you rely on this?</summary>
         {activeRun.state_result && !isProjection(activeRun) ? (
           <div data-verdict={verdict?.outcome || activeRun.state_result} className={`mt-1 inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${activeRun.state_result === "improved" ? "bg-emerald-100 text-emerald-700" :
             activeRun.state_result === "worse" ? "bg-rose-100 text-rose-700" :
@@ -2533,7 +2675,7 @@ export function ScenarioOutput({
             </div>
           </details>
         ) : null}
-      </div>
+      </details>
 
       {(showRisks && runRisks.length) || (showRecommendations && runRecs.length) ? (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
@@ -2631,9 +2773,10 @@ export function ScenarioOutput({
       ) : null}
 
       {timeline?.length ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+        <details className="rounded-2xl border border-slate-200 bg-white p-4" data-cash-ratios>
+          <summary className="cursor-pointer font-semibold text-slate-900">Is your profit turning into cash?</summary>
           <div className="flex items-center justify-between">
-            <div><div className="text-base font-semibold text-slate-900">Is your profit turning into cash?</div><p className="mt-1 text-sm text-slate-500">A closer look at the final month.</p></div>
+            <p className="mt-1 text-sm text-slate-500">A closer look at the final month.</p>
             <InfoTip text="Measures the gap between paper profit and actual cash. Receivable Exposure > 1 or Cash Conversion < 0.3 indicates high risk." />
           </div>
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -2675,142 +2818,7 @@ export function ScenarioOutput({
               );
             })()}
           </div>
-        </div>
-      ) : null}
-
-      {!hideTimelineAndMeaning && timeline?.length ? (
-        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-          <div className="px-4 pt-4 pb-3">
-            <div className="text-base font-semibold text-slate-900">Your month-by-month outlook</div><p className="mt-1 text-sm text-slate-500">Follow your sales, costs and available cash over time.</p>
-            {isTrimmed ? <div className="mt-1 text-xs text-slate-500">Showing first {maxTimelineRows} months.</div> : null}
-            {projectionSummary?.current_month ? (
-              <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700" data-current-month>
-                <div className="font-semibold text-slate-800">This month ({projectionSummary.current_month.label})</div>
-                <div className="mt-1 grid grid-cols-1 gap-1 sm:grid-cols-3">
-                  <div><span className="text-slate-500">Recorded so far: </span>revenue {formatCurrency(projectionSummary.current_month.recorded_so_far.revenue, currency)} · costs {formatCurrency(projectionSummary.current_month.recorded_so_far.costs, currency)}</div>
-                  <div><span className="text-slate-500">Actual profit so far: </span>{formatCurrency(projectionSummary.current_month.recorded_so_far.profit, currency)}</div>
-                  <div>Actuals only · forecasts start next month.</div>
-                </div>
-                <div className="mt-1"><span className="text-slate-500">Recorded cash today: </span>{formatCurrency(projectionSummary.current_month.cash_today, currency)}</div>
-                <div className="mt-1 text-slate-500">{projectionSummary.current_month.recorded_so_far.source}. {projectionSummary.current_month.explanation}</div>
-              </div>
-            ) : null}
-          </div>
-          <p className="px-4 pb-3 text-xs text-slate-500 sm:hidden">Swipe across the table to see every figure.</p>
-          <div className="max-w-full overflow-x-auto border-t border-slate-100" role="region" aria-label="Detailed monthly forecast" tabIndex={0}>
-            <table className="min-w-full text-xs">
-              <thead className="bg-slate-50 text-slate-500">
-                <tr>
-                  <th scope="col" className="sticky left-0 z-10 bg-slate-50 px-3 py-3 text-left font-semibold whitespace-nowrap">
-                    <div className="flex items-center gap-1.5">
-                      <span>Month</span>
-                      <InfoTip text="The specific month being projected." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span>Revenue</span>
-                      <InfoTip text="Expected earnings from sales made this month (on paper)." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span>Receivables</span>
-                      <InfoTip text="Outstanding payments owed to you by customers." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span>Expenses</span>
-                      <InfoTip text="Fixed monthly costs like utilities, rent, and software." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span>Cost of sales</span>
-                      <InfoTip text="Direct costs to deliver your products or services." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span>Total costs</span>
-                      <InfoTip text="Sum of all your monthly bills (Expenses + Cost of sales)." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span>Gross Profit</span>
-                      <InfoTip text="Sales income minus the direct cost to deliver it." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span>Gross Margin %</span>
-                      <InfoTip text="Percentage of sales income kept after direct costs." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span>Cum. Profit</span>
-                      <InfoTip text="Running total of profit after all costs since month 1. It goes down in a month that loses money." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span>Cash balance</span>
-                      <InfoTip text="Actual money in your bank account — paid revenue in, paid costs out." />
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">
-                    <div className="flex items-center gap-1.5">
-                      <span>Status</span>
-                      <InfoTip text="How many months of costs your cash covers, and whether the month makes money: Stable, Tight, Under stress, At risk or Overdrawn. Hover a status for what it means." />
-                    </div>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {projectionSummary?.current_month ? (
-                  <tr className="border-t border-slate-100 bg-slate-50/70" data-current-month-row
-                    title="Recorded Business Operations actuals; no forecast for this month">
-                    <td className="sticky left-0 z-10 bg-slate-50 px-3 py-3 font-semibold text-slate-700 whitespace-nowrap">{projectionSummary.current_month.label} <span className="ml-1 rounded-full bg-indigo-100 px-2 py-1 text-[11px] text-indigo-700">Actual to date</span></td>
-                    {["revenue", "receivables", "expenses", "cost_of_sales", "costs", "gross_profit"].map(key => <td key={key} className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(projectionSummary.current_month.recorded_so_far[key], currency)}</td>)}
-                    <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{projectionSummary.current_month.recorded_so_far.gross_margin_pct != null ? `${projectionSummary.current_month.recorded_so_far.gross_margin_pct}%` : "—"}</td>
-                    <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(projectionSummary.current_month.recorded_so_far.profit, currency)}</td>
-                    <td className="px-3 py-2 text-right font-semibold whitespace-nowrap text-slate-700">{formatCurrency(projectionSummary.current_month.cash_today, currency)}</td>
-                    <td className="px-3 py-2 text-left text-slate-500 whitespace-nowrap">In progress</td>
-                  </tr>
-                ) : null}
-                {timelineRows.map((row) => {
-                  return (
-                    <tr key={row.month_index} className="border-t border-slate-100 hover:bg-slate-50/50">
-                      <td className="sticky left-0 z-10 bg-white px-3 py-3 font-semibold text-slate-700 whitespace-nowrap">{formatMonthLabel(row.month_index)}</td>
-                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.revenue, currency)}</td>
-                      <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(row.accruals, currency)}</td>
-                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.expenses, currency)}</td>
-                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.cost_of_sales, currency)}</td>
-                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.costs, currency)}</td>
-                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.gross_profit, currency)}</td>
-                      <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{row.gross_margin_pct != null ? `${row.gross_margin_pct}%` : "—"}</td>
-                      <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(row._cumGross, currency)}</td>
-                      <td className={`px-3 py-2 text-right font-semibold whitespace-nowrap ${row._cash > 0 ? "text-emerald-600" : row._cash < 0 ? "text-rose-600" : "text-slate-700"}`}>{formatCurrency(row._cash, currency)}</td>
-                      <td className="px-3 py-2 text-left text-slate-500 whitespace-nowrap">
-                        {row.state_label ? (
-                          <span title={statusOf(row.state_label)[1]} data-status={String(row.state_label).toLowerCase()} className={`cursor-help rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${String(row.state_label).toLowerCase().includes("stable") ? "bg-emerald-50 text-emerald-700" :
-                            String(row.state_label).toLowerCase().includes("risk") || String(row.state_label).toLowerCase().includes("stress") || String(row.state_label).toLowerCase().includes("critical") ? "bg-rose-50 text-rose-700" :
-                              "bg-slate-100 text-slate-600"
-                            }`}>
-                            {statusOf(row.state_label)[0]}
-                          </span>
-                        ) : "—"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        </details>
       ) : null}
 
       {!hideTimelineAndMeaning && projectionSummary?.how_calculated ? (
@@ -2873,8 +2881,7 @@ export function ScenarioOutput({
 function MetricCard({ title, metrics, currency, isDelta, info }) {
   const rows = [
     ["Monthly revenue", metrics.monthly_revenue],
-    ["Monthly expenses", metrics.monthly_expenses],
-    ["Cost of sales", metrics.monthly_cost_of_sales],
+    ["Monthly expenses", metrics.monthly_expenses != null || metrics.monthly_cost_of_sales != null ? Number(metrics.monthly_expenses || 0) + Number(metrics.monthly_cost_of_sales || 0) : null],
     ["Total costs", metrics.monthly_costs],
     // The table's definition (the owner, 25 Oct): sales less the direct cost to deliver them; after every cost is Net profit
     ["Gross Profit", metrics.monthly_revenue != null && metrics.monthly_cost_of_sales != null ? Number((metrics.monthly_revenue - metrics.monthly_cost_of_sales).toFixed(2)) : null],

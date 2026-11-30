@@ -3629,6 +3629,10 @@ class DirectoryService:
         london = now.astimezone(ZoneInfo("Europe/London"))
         if london.weekday() != 0 or london.hour != 7 or not self._invites_enabled() or not self._reminders_enabled():
             return 0
+        from app.shared.email import catalog
+        weekly = await catalog.setting("claim_weekly_reminder")
+        if not weekly or weekly.get("enabled") is not True:
+            return 0
         import asyncio
         week, done = london.strftime("%G-W%V"), 0
         for profile in await self.store.list("profiles", SCOPE, limit=5000):

@@ -168,10 +168,10 @@ export const STARTER_ALLOWED_SCENARIOS = ["tmpl_client_loss", "tmpl_payment_dela
  * The baseline projection ("do_nothing_projection") is always allowed.
  */
 export function planAllowsScenario(planKey, scenarioTemplateId, status) {
-  if (status === "expired") return false;
   if (status === "trial") return true;
   if (status === "grandfathered") return true;
   if (!scenarioTemplateId || scenarioTemplateId === "do_nothing_projection") return true;
+  if (status === "expired") return false;
   const normalised = normalisePlanKey(planKey);
   if (normalised === "explorer") return false; // free plan — no manual scenarios
   if (normalised === "starter_insight") return STARTER_ALLOWED_SCENARIOS.includes(scenarioTemplateId);
@@ -189,11 +189,10 @@ export function planRank(planKey) {
  * Returns true if the user's plan grants access to this module.
  */
 export function planHasModuleAccess(planKey, moduleKey, status) {
-  if (status === "expired") return false;
   if (status === "trial") return true;
   if (status === "grandfathered") return true;
   const normalised = normalisePlanKey(planKey);
-  const effectivePlan = (normalised === "explorer" && status === "expired")
+  const effectivePlan = (status === "expired")
     ? "explorer"
     : (normalised ?? "explorer");
   const allowed = PLAN_MODULE_ACCESS[effectivePlan] ?? PLAN_MODULE_ACCESS.explorer;

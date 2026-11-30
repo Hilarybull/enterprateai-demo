@@ -63,6 +63,7 @@ _BREAK_AFTER = 8
 _BREAK_FOR = 15.0
 _down = {"fails": 0, "until": 0.0}
 _down_lock = threading.Lock()
+_recovery_probe = False
 
 
 def is_database_down(exc: BaseException) -> bool:
@@ -74,15 +75,28 @@ def is_database_down(exc: BaseException) -> bool:
 def _note_failed() -> None:
     with _down_lock:
         _down["fails"] += 1
-        if _down["fails"] >= _BREAK_AFTER:
+        # Failures from requests already in flight must not keep extending the
+        # same pause. A failed recovery probe starts the next pause.
+        if _down["fails"] >= _BREAK_AFTER and time.monotonic() >= _down["until"]:
             _down["until"] = time.monotonic() + _BREAK_FOR
             logger.warning("Supabase has failed %s times in a row; holding queries for %.0fs", _down["fails"], _BREAK_FOR)
 
 
 def _note_worked() -> None:
-    if _down["fails"]:
-        with _down_lock:
-            _down.update(fails=0, until=0.0)
+    with _down_lock:
+        _down.update(fails=0, until=0.0)
+
+
+def _admit_query() -> bool:
+    """After an outage, only one request probes recovery; the rest fail promptly."""
+    global _recovery_probe
+    with _down_lock:
+        if time.monotonic() < _down["until"] or _recovery_probe:
+            raise httpx.ConnectTimeout("The database is recovering.")
+        if _down["fails"] >= _BREAK_AFTER:
+            _recovery_probe = True
+            return True
+        return False
 
 
 # ── Connection reuse ─────────────────────────────────────────────────────────
@@ -182,12 +196,22 @@ def _with_client(fn: Callable[[SyncPostgrestClient], Any], *, max_attempts: int 
     have_slot = _slots.acquire(timeout=_POOL_WAIT)
     if not have_slot:
         raise httpx.PoolTimeout("The database is busy. Please retry shortly.")
+    probe = False
     try:
+        # A request may have waited for a slot while other queries opened the
+        # circuit. Recheck after waiting before contacting the database.
+        probe = _admit_query()
         last_exc: Exception | None = None
         attempt = 0
         force_fresh = False
         while attempt < max_attempts:
-            client, reused = _take() if have_slot and not force_fresh else (_make_pool_client(), False)
+            try:
+                # Recovery must not borrow another possibly stale connection.
+                client, reused = _take() if not force_fresh and not probe else (_make_pool_client(), False)
+            except Exception as exc:
+                if _is_retriable(exc) or is_database_down(exc):
+                    _note_failed()
+                raise
             try:
                 result = fn(client)
             except Exception as exc:
@@ -213,6 +237,10 @@ def _with_client(fn: Callable[[SyncPostgrestClient], Any], *, max_attempts: int 
         _note_failed()
         raise last_exc  # type: ignore[misc]
     finally:
+        if probe:
+            global _recovery_probe
+            with _down_lock:
+                _recovery_probe = False
         if have_slot:
             _slots.release()
 

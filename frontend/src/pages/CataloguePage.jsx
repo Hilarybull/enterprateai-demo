@@ -216,10 +216,7 @@ export default function CataloguePage() {
     email: "",
     phone_number: "",
     payment_terms: "14",
-    industry: "",
-    product_type: "product",
-    product_name: "",
-    price: ""
+    industry: ""
   });
 
   const paymentTermOptions = ["Immediate", "7", "14", "30", "45", "60", "90", "Other"];
@@ -643,10 +640,7 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
       email: "",
       phone_number: "",
       payment_terms: "14",
-      industry: "",
-      product_type: "product",
-      product_name: "",
-      price: ""
+      industry: ""
     });
     setVendorIndustryOther(false);
     setEditingVendorId(null);
@@ -744,8 +738,8 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
   }
 
   async function upsertVendor() {
-    if (!vendorForm.name.trim() || !vendorForm.product_name.trim() || !String(vendorForm.price).trim()) {
-      setError("Vendor name, product name, and price are required.");
+    if (!vendorForm.name.trim()) {
+      setError("Vendor name is required.");
       return;
     }
     setError(null);
@@ -758,10 +752,6 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
       phone_number: vendorForm.phone_number.trim(),
       payment_terms: coercePaymentTerms(vendorForm.payment_terms),
       industry: vendorForm.industry.trim(),
-      product_type: vendorForm.product_type,
-      product_name: vendorForm.product_name.trim(),
-      price: Number(vendorForm.price || 0),
-      currency: isoOf(vendorForm.currency) || isoOf(currency) || "GBP",
       archived: false,
       updated_at: new Date().toISOString()
     };
@@ -1612,29 +1602,6 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
                 )}
               </div>
             </div>
-            <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
-              <div>
-                <div className="ea-label">Product type</div>
-                <select
-                  className="ea-input"
-                  value={vendorForm.product_type}
-                  onChange={(e) => setVendorForm((v) => ({ ...v, product_type: e.target.value }))}
-                >
-                  <option value="product">Product</option>
-                  <option value="service">Service</option>
-                </select>
-              </div>
-              <div>
-                <div className="ea-label">Product / Service name *</div>
-                <Input value={vendorForm.product_name} onChange={(e) => setVendorForm((v) => ({ ...v, product_name: e.target.value }))} />
-              </div>
-            </div>
-            <div>
-              <label className="ea-label" htmlFor="vendor-currency">Price currency</label>
-              <select id="vendor-currency" className="ea-input mb-3" value={isoOf(vendorForm.currency) || isoOf(currency) || "GBP"} onChange={e => setVendorForm(v => ({...v,currency:e.target.value}))}>{CURRENCY_CODES.map(code => <option key={code} value={code}>{currencyLabel(code)}</option>)}</select>
-              <div className="ea-label">Price ({isoOf(vendorForm.currency) || isoOf(currency) || "GBP"}) *</div>
-              <Input type="number" min="0" value={vendorForm.price} onChange={(e) => setVendorForm((v) => ({ ...v, price: e.target.value }))} />
-            </div>
             <div className="flex flex-wrap gap-2">
               <Button onClick={upsertVendor}>{editingVendorId ? "Update vendor" : "Add vendor"}</Button>
               {editingVendorId ? (
@@ -1683,16 +1650,15 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <div className="text-sm font-semibold text-slate-900">{v.name}</div>
-                            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${v.product_type === "product" ? "bg-sky-50 text-sky-700" : "bg-amber-50 text-amber-700"}`}>{v.product_type}</span>
                             {importBadge(v)}
                           </div>
                           <div className="mt-0.5 text-xs text-slate-500">
-                            {v.product_name} · {formatCurrency(v.price, isoOf(v.currency) || isoOf(currency) || "GBP")} · {formatPaymentTerms(v.payment_terms)}
+                            {formatPaymentTerms(v.payment_terms)}
                             {v.email ? ` · ${v.email}` : ""}{v.phone_number ? ` · ${v.phone_number}` : ""}
                           </div>
                         </div>
                         <ActionMenu items={[
-                          { label: "Edit", onClick: () => { const industryVal = v.industry || ""; setEditingVendorId(v.id); setVendorForm({ name: v.name, address: v.address || "", email: v.email || "", phone_number: v.phone_number || "", payment_terms: String(v.payment_terms || "14"), industry: industryVal, product_type: v.product_type || "product", product_name: v.product_name || "", price: String(v.price ?? ""), currency: isoOf(v.currency) || isoOf(currency) || "GBP" }); setVendorIndustryOther(Boolean(industryVal) && !INDUSTRY_OPTIONS.includes(industryVal)); } },
+                          { label: "Edit", onClick: () => { const industryVal = v.industry || ""; setEditingVendorId(v.id); setVendorForm({ name: v.name, address: v.address || "", email: v.email || "", phone_number: v.phone_number || "", payment_terms: String(v.payment_terms || "14"), industry: industryVal }); setVendorIndustryOther(Boolean(industryVal) && !INDUSTRY_OPTIONS.includes(industryVal)); } },
                           { label: "Archive", onClick: () => archiveEntity("vendors", v.id) },
                           { label: "Delete", onClick: () => deleteEntity("vendors", v.id), tone: "danger" },
                         ]} />

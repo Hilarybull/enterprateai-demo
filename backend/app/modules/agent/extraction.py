@@ -121,7 +121,7 @@ _SYSTEM = (
     "- For a field of type customer, vendor, item, record, invoice or quote, give the id of the matching record when one "
     "matches; otherwise give the name as written.\n"
     "- money: a number (no symbol). date: the words as said (\"today\", \"next Friday\", \"1 November\"). period: one of "
-    + ", ".join(PERIODS) + ". number: a number. items: a list of {\"name\", \"quantity\", \"unit_price\"}, each with its own span."
+    + ", ".join(PERIODS) + ". number: a number. items: a list of {\"name\", \"quantity\", \"unit_price\"}, each with its own span. Include unit_cost only when the owner states their direct cost separately from selling price. Include vendor_id only for an explicitly named matching supplier; supplier_link is none or later only if the owner says so. Never assume missing costs are zero."
 )
 
 
@@ -352,7 +352,10 @@ def check(capability: str, raw: dict, message: str, records: dict, today: date) 
                 qty = quantity(line.get("quantity")) or 1.0
                 price = _money(line.get("unit_price"), "") if line.get("unit_price") not in (None, "") else None
                 lines.append({"product_id": product, "name": pname if product else name, "said": said_name, "quantity": int(qty) if float(qty).is_integer() else qty,
-                              "unit_price": price if price is not None else ""})
+                              "unit_price": price if price is not None else "",
+                              **({"unit_cost": _money(line["unit_cost"], "")} if line.get("unit_cost") not in (None, "") else {}),
+                              **({"vendor_id": str(line["vendor_id"])} if any(str(v.get("id")) == str(line.get("vendor_id")) for v in records.get("vendors") or []) else {}),
+                              **({"supplier_link": line["supplier_link"]} if line.get("supplier_link") in ("none", "later") else {})})
             value = lines or None
             span = span or "; ".join(l["name"] for l in lines or [])
         else:

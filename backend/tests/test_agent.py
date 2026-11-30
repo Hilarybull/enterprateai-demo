@@ -28,7 +28,7 @@ def business_data():
         "catalogue": {
             "customers": [{"id": "c1", "name": "BrightTech Ltd", "email": "buyer@brighttech.test", "payment_terms": 14}],
             "products": [
-                {"id": "p1", "name": "Strategy Workshop", "base_price": 1500, "cost_of_sales": 300, "description": "A one-day strategy workshop for leadership teams."},
+                {"id": "p1", "name": "Strategy Workshop", "base_price": 1500, "cost_of_sales": 300, "supplier_link": "none", "description": "A one-day strategy workshop for leadership teams."},
                 {"id": "p2", "name": "Financial Review", "base_price": 800},
                 {"id": "p3", "name": "Unpriced Service", "base_price": 0},
             ],

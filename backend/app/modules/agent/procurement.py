@@ -120,7 +120,7 @@ async def run(orch, user: dict, body, known: dict, args: dict | None = None) -> 
                 matched = await recommend(user_id, workspace_id, stage=stage, page_size=5)
                 items = [{**item, "status": stage} for item in matched["items"]]
                 total = matched["total"]
-                page = "/dashboard"
+                page = "/marketplace?tab=tenders&stage=" + stage
             else:
                 result = await tenders.search(query, stage, limit=5)
                 items = result["items"]
@@ -149,7 +149,8 @@ async def run(orch, user: dict, body, known: dict, args: dict | None = None) -> 
                 message = "I couldn’t find " + ("business matches" if matched else "tenders matching those filters") + ". You can browse all open tenders or try another industry."
             reply = _reply(message, status="tenders", tenders=items, total=total,
                            query=query if not matched else "", stage=stage)
-            reply["actions"] = [{"label": "View your tender matches" if matched else "Open Public Tenders", "to": page},
+            reply["actions"] = [{"label": "View available tenders", "kind":"explain", "prompt":"Show all open public tenders in this chat"},
+                                {"label":"Open Public Tenders","to":page},
                                 *({"label": "View tender: " + item["title"][:64],
                                    "to": "/marketplace?tab=tenders&tender=" + quote(item["id"], safe="")} for item in items if item.get("id"))]
         elif action == "evaluation":

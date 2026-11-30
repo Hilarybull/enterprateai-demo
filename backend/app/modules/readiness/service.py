@@ -870,7 +870,7 @@ class ReadinessService:
                              "market.location", "market.acquisition_approach", "market.acquisition_cost", "traction.summary", "purpose")
                  if isinstance(was.get(p), dict) and str(was[p].get("value")) == str(engine.get(case, p)) and not self._still_fits(p, engine.get(case, p), data)
                  # What the owner approved stays, whatever its wording (the owner, 1 Nov: fields "I just approved" came back empty)
-                 and "accepted by you" not in str(was[p].get("source") or "")]
+                 and not re.search(r"accepted by you|approved by you",str(was[p].get("source") or ""),re.I)]
         from app.modules.agent import research as _rs
         # "No acquisition channels are described in the available information" (the owner's QA, 21 Oct): a non-answer the
         # Agent wrote is not an answer; cleared, so it is drafted again.
@@ -1363,7 +1363,7 @@ class ReadinessService:
         theirs = copy.deepcopy(mine)
         for p, how in (case.get("provenance") or {}).items():
             if isinstance(how, dict) and re.search(r"research|suggested by the agent|not adopted", str(how.get("source") or ""), re.I) \
-                    and not re.search(r"accepted by you", str(how.get("source") or ""), re.I):
+                    and not re.search(r"accepted by you|approved by you", str(how.get("source") or ""), re.I):
                 top, _, rest = p.partition(".")
                 if rest and isinstance(theirs.get(top), dict):
                     theirs[top] = {**theirs[top], rest: None}
@@ -1382,6 +1382,11 @@ class ReadinessService:
                 out[path] = d
                 continue
             src = str(d.get("source") or "")
+            approved = str(((case.get("provenance") or {}).get(path) or {}).get("source") or "")
+            if (re.search(r"accepted by you|approved by you",approved,re.I) and not engine.blank(engine.get(case,path))
+                    and not d.get("requested_by_user") and not re.search(r"edited by you",src,re.I)):
+                continue  # Automatic defaults never reopen an owner's accepted answer.
+
             if re.search(r"edited by you; awaiting approval", src, re.I):
                 out[path] = d
                 continue      # the owner's own edited draft stays pending until approved
@@ -2346,7 +2351,8 @@ class ReadinessService:
         independent = bool(independent) and not prepared
         record = {"passed": bool(passed), "rationale": rationale.strip()[:MAX_TEXT], "actor_id": user_id, "actor_name": ctx["actor"].email or user_id,
                   "independent": independent, "at": ctx["today"].isoformat(),
-                  "fingerprint": engine.fingerprint(engine.attestation_inputs(subject_type, code, snapshot))}
+                  "fingerprint_version": 2,
+                  "fingerprint": engine.fingerprint(engine.attestation_inputs(subject_type, code, snapshot, semantic=True))}
 
         def apply(data: dict) -> None:
             data.setdefault("attestations", {})[code] = record
@@ -2709,7 +2715,7 @@ class ReadinessService:
         return out
 
     async def save_forecast(self, user_id: str, business_id: str, subject_type: str, subject_id: str, payload: dict, revision: int | None = None,
-                            email: str | None = None, agent: bool = False) -> dict:
+                            email: str | None = None, agent: bool = False, confirm_opening_cash: bool = False) -> dict:
         """Create or replace the subject's forecast. Saving records that the figures were confirmed today."""
         ctx = await self._ctx(user_id, business_id, email)
         self._need(ctx, subject_type, "edit")
@@ -2718,6 +2724,14 @@ class ReadinessService:
             raise Conflict("archived", "This is archived. Reactivate it before making changes.")
         existing = await self._forecast_of(row)
         data = self._clean_forecast(payload, ctx)
+        # Cleaning accepts only editable fields. Keep a server-recorded opening
+        # cash approval while its exact amount and source date are unchanged.
+        was = (existing or {}).get("data") or {}
+        review = was.get("opening_cash_review")
+        if (isinstance(review, dict) and data.get("opening_cash") == was.get("opening_cash")
+                and data.get("opening_cash_as_of") == was.get("opening_cash_as_of")):
+            data["opening_cash_review"] = copy.deepcopy(review)
+
         for eid in _evidence_ids(data):
             try:
                 await self._row("evidence", business_id, eid)
@@ -2727,6 +2741,10 @@ class ReadinessService:
             data.update({"drafted_by": "Agent", "confirmed_at": None, "confirmed_by": None})      # a draft: confirmed when the owner saves it
         else:
             data.update({"confirmed_at": ctx["today"].isoformat(), "confirmed_by": ctx["actor"].email or user_id})
+            if confirm_opening_cash and data.get("opening_cash") is not None and data.get("opening_cash_as_of"):
+                data["opening_cash_review"] = {"reviewed_at": ctx["today"].isoformat(), "reviewed_by": ctx["actor"].email or user_id,
+                    "amount": data["opening_cash"], "source_date": data["opening_cash_as_of"],
+                    "rationale": "The user explicitly approved the opening cash for its original recorded date as part of reviewing these forecast inputs."}
             was = (existing or {}).get("data") or {}
             if data.get("drafted_by") == "Agent" and any(data.get(k) != was.get(k) for k in ("months", "opening_cash")):
                 data.pop("drafted_by")      # the owner's own figures now, no longer the Agent's estimate
@@ -2950,7 +2968,7 @@ class ReadinessService:
             return forecast, await self._evidence_for(row, forecast)
         (forecast, evidence), artifacts = await asyncio.gather(inputs(), self.store.list("artifacts", row["business_id"], subject_id=row["id"]))
         profile_data = ctx["data"].get("workspace_profile") or {}
-        return {
+        snapshot = {
             "subject": {"id": row["id"], "type": row["kind"], "created_by": row.get("created_by"), **copy.deepcopy(row["data"] or {})},
             "subject_revision": row["revision"],
             "forecast": ({"id": forecast["id"], "revision": forecast["revision"], **copy.deepcopy(forecast["data"] or {})} if forecast else None),
@@ -2960,6 +2978,14 @@ class ReadinessService:
             "artifacts": sorted(({"id": a["id"], "kind": a["kind"], "status": a.get("status"), "facts": (a["data"] or {}).get("facts")} for a in artifacts), key=lambda a: a["id"]),
             "business": {"name": profile_data.get("company_name"), "country": profile_data.get("country"), "currency": bz.currency_of(ctx["data"])},
         }
+
+        old_reviews = snapshot["subject"].get("attestations") or {}
+        if any(isinstance(review, dict) and review.get("fingerprint_version") != 2
+               and review.get("fingerprint") != engine.fingerprint(engine.attestation_inputs(row["kind"], code, snapshot))
+               for code, review in old_reviews.items()):
+            history = await self.store.list("assessments", row["business_id"], subject_id=row["id"], limit=100)
+            engine.recover_legacy_approvals(row["kind"], snapshot, [run["data"]["snapshot"] for run in history if (run.get("data") or {}).get("snapshot")])
+        return snapshot
 
     @staticmethod
     def _hashes(snapshot: dict) -> dict:
@@ -3457,6 +3483,9 @@ class ReadinessService:
                "formats": ["pdf", "txt"]}
         if with_content:
             out.update({"content": data.get("content"), "body": data.get("body")})
+            if data.get("content") and not data.get("edited"):
+                from app.modules.readiness import materials
+                out["body"] = materials.to_text(data["content"])
         return out
 
     async def list_materials(self, user_id: str, business_id: str, subject_type: str, subject_id: str, email: str | None = None) -> dict:
@@ -3504,7 +3533,8 @@ class ReadinessService:
         for a in earlier:
             if a.get("status") != "superseded":
                 await self.store.update("artifacts", a["id"], {"status": "superseded", "updated_at": ctx["now"]}, bump=False)
-        slot = {"executive_summary": "executive_summary", "pitch_outline": "executive_summary"}.get(kind)
+        slot = {"executive_summary": "executive_summary", "pitch_outline": "executive_summary", "team_summary": "team_summary",
+                "use_of_funds_schedule": "use_of_funds_schedule", "monthly_forecast": "forecast"}.get(kind)
         if subject_type == rules.FUNDING and slot and row.get("status") != "archived":
             current = ((row["data"] or {}).get("documents") or {}).get(slot) or {}
             if not current.get("evidence_id"):      # a document the user attached themselves is left alone
@@ -3562,7 +3592,8 @@ class ReadinessService:
         data = a["data"] or {}
         name = f"{(data.get('title') or 'document').lower().replace(' ', '-')}-{data.get('as_of') or ''}"
         if fmt == "txt":
-            return {"name": f"{name}.txt", "content_type": "text/plain; charset=utf-8", "content": (data.get("body") or materials.to_text(data["content"])).encode("utf-8")}
+            text = data.get("body") if data.get("edited") else materials.to_text(data["content"])
+            return {"name": f"{name}.txt", "content_type": "text/plain; charset=utf-8", "content": (text or "").encode("utf-8")}
         return {"name": f"{name}.pdf", "content_type": "application/pdf",
                 "content": materials.to_pdf(data["content"], data.get("body") if data.get("edited") else None)}
 

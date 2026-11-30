@@ -27,12 +27,12 @@ async function open() {
   await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
 }
 
-it("answers finished in the chat start the task and open the case, never going back to the chat", async () => {
+it("answers finished on the landing page continue in the main chat with their context", async () => {
   markStraightOn("s1");
   await open();
   expect(calls.some((p) => /readiness-question/.test(p))).toBe(false);
-  expect(calls.some((p) => /\/prepare$/.test(p))).toBe(true);
-  expect(document.querySelector('[data-testid="where"]')?.textContent).toBe("/funding/c1?tab=assistant");
+  expect(calls.some((p) => /\/prepare$/.test(p))).toBe(false);
+  expect(document.querySelector('[data-testid="where"]')?.textContent).toMatch(/^\/agent\?chat=/);
 });
 
 function answering(out) {
@@ -55,10 +55,11 @@ it.each(["more_customers", "business_risks", "create_invoice", "create_quotation
   expect(JSON.parse(sessionStorage.getItem("ea:chat:review")).sessionId).toBe("s1");
 });
 
-it.each(["price_offer", "cash_flow", "grow"])("%s is off the landing page and left as it was", async (goal_key) => {
+it.each(["price_offer", "cash_flow", "grow"])("%s continues in the main chat", async (goal_key) => {
   answering((path) => (/readiness-question/.test(path) ? {} : { ...SESSION, goal_key, resolution: {}, inputs: {} }));
   await open();
-  expect(sessionStorage.getItem("ea:chat:review")).toBeNull();
+  expect(where()).toBe("/agent");
+  expect(JSON.parse(sessionStorage.getItem("ea:chat:review")).sessionId).toBe("s1");
 });
 
 it("a task already started in the chat still goes on in the chat", async () => {
@@ -68,10 +69,11 @@ it("a task already started in the chat still goes on in the chat", async () => {
   expect(where()).toBe("/agent");
 });
 
-it("a question left to ask is asked first, then it goes to the chat", async () => {
+it("a question left to ask continues in the main chat", async () => {
   answering((path) => (/readiness-question/.test(path) ? {} : { ...SESSION, goal_key: "more_customers", missing: ["sell"], questions: [{ key: "sell", label: "What do you sell?", type: "text", required: true }], resolution: {}, inputs: {} }));
   await open();
   expect(sessionStorage.getItem("ea:chat:review")).toBeNull();      // not yet
+  expect(where()).toMatch(/^\/agent\?chat=/);
   expect(calls.some((p) => /\/prepare$/.test(p))).toBe(false);
 });
 

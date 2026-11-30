@@ -9,6 +9,7 @@ import { agentErrorMessage, approveAction, approveWithoutSending, rejectAction }
 import { markdownToHtml } from "../DocumentEditor";
 import { premiumFlow } from "../ResearchReview";
 import { toast } from "../../lib/toast";
+import ActionButton from "../ActionButton";
 
 const BOX = "rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
 const dateWord = (value) => {
@@ -91,31 +92,36 @@ export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, 
   const [opening, setOpening] = useState(false);
   const again = async () => {
     setOpening(true);
-    try { setPreview(await chatActions(businessId).preview(item)); } catch { setPreview({ found: false }); } finally { setOpening(false); }
+    try {
+      const current = await chatActions(businessId).preview(item);
+      if (typeof current?.found === "boolean") setPreview(previous=>({...previous,...current}));
+    } catch { setPreview(previous=>({...previous,found:false})); }
+    finally { setOpening(false); }
   };
   // A draft just made opens by itself, to read and decide in the chat (the owner, 28 Oct); one reopened from history waits to be asked
-  useEffect(() => { if (!given && item?.open) again(); }, []);      // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (given || item?.open) again(); }, [businessId,item?.draft_id,item?.run_id,item?.approval_id]);      // eslint-disable-line react-hooks/exhaustive-deps
   if (!preview && item) {
     return (
       <div className={`${BOX} flex items-center justify-between gap-3 p-4`} data-card="preview">
         <p className="min-w-0 truncate text-[15px] font-semibold text-slate-900 dark:text-slate-50">{item.title || "The draft"}</p>
-        <button type="button" className={BTN} onClick={again} disabled={opening}>{opening ? "Opening…" : "Show it again"}</button>
+        <ActionButton type="button" className={BTN} onClick={again} disabled={opening}>{opening ? "Opening…" : "Show it again"}</ActionButton>
       </div>
     );
   }
   const p = preview || {};
   const money = (n) => { try { return new Intl.NumberFormat(undefined, { style: "currency", currency: p.currency || "GBP", currencyDisplay: "narrowSymbol", maximumFractionDigits: 0 }).format(Number(n) || 0); } catch { return String(n); } };
-  const draftId = item.draft_id;
+  const draftId = item.draft_id || p.draft_id;
   const decide = async (yes, keepOnly = false) => {
     setProblem("");
     setState(yes ? (keepOnly ? "keeping" : "approving") : "rejecting");
     try {
       const approvalId = item.approval_id || p.approval_id;
-      if (approvalId) await (yes ? (keepOnly ? approveWithoutSending(item.run_id, approvalId) : approveAction(item.run_id, approvalId)) : rejectAction(item.run_id, approvalId));
-      else await apiRequest(`/businesses/${businessId}/agent-drafts/${draftId}/decide`, "POST", { decision: yes ? "accept" : "reject" });
-      setState(yes ? "approved" : "rejected");
+      const result = approvalId ? await (yes ? (keepOnly ? approveWithoutSending(item.run_id, approvalId) : approveAction(item.run_id, approvalId)) : rejectAction(item.run_id, approvalId))
+        : await apiRequest(`/businesses/${businessId}/agent-drafts/${draftId}/decide`, "POST", { decision: yes ? "accept" : "reject" });
+      const waiting=Boolean(result?.run?.pending_question);
+      setState(waiting ? "waiting" : yes ? "approved" : "rejected");
       const name = item.title || p.title || "It";
-      onDone?.(yes ? `${name} ${keepOnly ? "approved. Nothing was sent yet" : approvalId ? "approved and sent" : "approved"}` : `${name} rejected. Nothing was sent`);
+      onDone?.(result?.message || result?.run?.summary || (waiting ? `${name} still needs information before sending.` : yes ? `${name} approved${keepOnly ? ". Nothing was sent yet" : ""}` : `${name} rejected.`),result);
     } catch (e) { setState(""); setProblem(agentErrorMessage(e, "That couldn't be done just now. Nothing was sent or changed.")); }
   };
   return (
@@ -147,25 +153,26 @@ export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, 
         // Never a dead end (the owner, 30 Oct: a business plan made, its card with no way to it): its own page, one press away
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <p className="text-[13.5px] text-slate-500">{item.to || p.to ? "Open it to read and decide on it." : "This isn't waiting any more."}</p>
-          {(item.to || p.to) && <button type="button" className={BTN} onClick={() => go(item.to || p.to)} data-open-draft>Open it</button>}
+          {(item.to || p.to) && <ActionButton type="button" className={BTN} onClick={() => go(item.to || p.to)} data-open-draft>Open it</ActionButton>}
         </div>
       )}
       {state === "approved" || state === "rejected" ? (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <p className="text-[13.5px] font-semibold text-emerald-700">{state === "approved" ? "Done." : "Rejected."}</p>
           {state === "approved" && onConvert && /quot/i.test(`${p.kind || ""} ${p.title || item.title || ""}`) && (
-            <button type="button" className={BTN} onClick={() => onConvert(p.title || item.title)} data-convert>Convert to invoice</button>
+            <ActionButton type="button" className={BTN} onClick={() => onConvert(p.title || item.title)} data-convert>Convert to invoice</ActionButton>
           )}
         </div>
       ) : p.found !== false && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {(p.message || p.to_email) && (item.approval_id || p.approval_id) && (
-            <button type="button" className={BTN} disabled={Boolean(state)} onClick={() => decide(true, true)} data-approve-only>{state === "keeping" ? "Working…" : "Approve"}</button>
+            <ActionButton type="button" className={BTN} disabled={Boolean(state) || opening} onClick={() => decide(true, true)} data-approve-only>{state === "keeping" ? "Working…" : "Approve"}</ActionButton>
           )}
-          <button type="button" className={PRIMARY} disabled={Boolean(state)} onClick={() => decide(true)} data-approve>{state === "approving" ? "Working…" : p.message || p.to_email ? "Approve & send" : "Approve"}</button>
-          {p.editable !== false && <button type="button" className={BTN} onClick={() => onEdit?.(item)}>Edit</button>}
-          <button type="button" className={BTN} disabled={Boolean(state)} onClick={() => decide(false)}>{state === "rejecting" ? "Working…" : "Reject"}</button>
-          {(item.to || p.to) && <button type="button" onClick={() => go(item.to || p.to)} className="ml-auto text-[13.5px] font-medium text-blue-600 hover:underline">Open full page →</button>}
+          <ActionButton type="button" className={PRIMARY} disabled={Boolean(state) || opening} onClick={() => decide(true)} data-approve>{state === "approving" ? "Working…" : p.message || p.to_email ? "Approve & send" : "Approve"}</ActionButton>
+          {p.editable !== false && <ActionButton type="button" className={BTN} onClick={() => onEdit?.(item)}>Edit</ActionButton>}
+          {p.edit_to && <ActionButton type="button" className={BTN} onClick={() => go(p.edit_to)}>Edit inputs</ActionButton>}
+          <ActionButton type="button" className={BTN} disabled={Boolean(state) || opening} onClick={() => decide(false)}>{state === "rejecting" ? "Working…" : "Reject"}</ActionButton>
+          {(item.to || p.to) && <ActionButton type="button" onClick={() => go(item.to || p.to)} className="ml-auto text-[13.5px] font-medium text-blue-600 hover:underline">Open full page →</ActionButton>}
         </div>
       )}
       {problem && <p role="alert" className="mt-2 text-[13px] font-semibold text-rose-600">{problem}</p>}
@@ -179,9 +186,9 @@ export function PostponeChoice({ onPick, onClose }) {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800" data-postpone-choice>
       <span className="text-[13.5px] text-slate-700 dark:text-slate-200">Remind me when?</span>
-      <button type="button" className={BTN} onClick={() => onPick("tomorrow")}>Tomorrow</button>
-      <button type="button" className={BTN} onClick={() => onPick("next_week")}>Next week</button>
-      <button type="button" onClick={onClose} className="text-[13px] text-slate-500 hover:underline">Cancel</button>
+      <ActionButton type="button" className={BTN} onClick={() => onPick("tomorrow")}>Tomorrow</ActionButton>
+      <ActionButton type="button" className={BTN} onClick={() => onPick("next_week")}>Next week</ActionButton>
+      <ActionButton type="button" onClick={onClose} className="text-[13px] text-slate-500 hover:underline">Cancel</ActionButton>
     </div>
   );
 }
@@ -209,19 +216,19 @@ export function SegmentsCard({ businessId, onDone, onChanges }) {
     <div className={`${BOX} p-4 sm:p-5`} data-card="segments">
       <p className="text-[17px] font-bold text-slate-900 dark:text-slate-50">New customer segments</p>
       <p className="text-[13.5px] text-slate-500">I'll research who else would buy from you, from your records and the market, and show you what I find.</p>
-      {step.at === "idle" && <button type="button" className={`${PRIMARY} mt-3`} onClick={quote}>See what it costs</button>}
+      {step.at === "idle" && <ActionButton type="button" className={`${PRIMARY} mt-3`} onClick={quote}>See what it costs</ActionButton>}
       {step.at === "quoting" && <p className="mt-3 text-[13.5px] text-slate-500">Getting the price…</p>}
       {step.at === "confirm" && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-[13.5px] text-slate-700 dark:text-slate-200">{price ? `Up to ${price} credits, and you only pay for what I find.` : "This one is free."}</span>
-          <button type="button" className={PRIMARY} onClick={start}>Start{price ? ` · up to ${price} credits` : ""}</button>
-          <button type="button" className={BTN} onClick={() => setStep({ at: "idle" })}>Not now</button>
+          <ActionButton type="button" className={PRIMARY} onClick={start}>Start{price ? ` · up to ${price} credits` : ""}</ActionButton>
+          <ActionButton type="button" className={BTN} onClick={() => setStep({ at: "idle" })}>Not now</ActionButton>
         </div>
       )}
       {step.at === "running" && <p className="mt-3 text-[13.5px] text-slate-500">Researching… this takes a minute or two.</p>}
       {step.at === "done" && (
         <div className="mt-3 space-y-3">{step.render}
-          <button type="button" className={BTN} onClick={() => onChanges?.()}>Request changes</button></div>
+          <ActionButton type="button" className={BTN} onClick={() => onChanges?.()}>Request changes</ActionButton></div>
       )}
       {step.at === "problem" && <p role="alert" className="mt-3 text-[13.5px] font-semibold text-rose-600">{step.message}</p>}
     </div>

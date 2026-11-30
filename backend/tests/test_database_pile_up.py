@@ -14,12 +14,15 @@ REAL_WITH_CLIENT = sb._with_client      # conftest stands in for it during each 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     sb._down.update(fails=0, until=0.0)
+    sb._recovery_probe = False
     monkeypatch.setattr(sb, "_take", lambda: (object(), False))
+    monkeypatch.setattr(sb, "_make_pool_client", lambda: object())
     monkeypatch.setattr(sb, "_give_back", lambda _c: None)
     monkeypatch.setattr(sb, "_close", lambda _c: None)
     monkeypatch.setattr(sb.time, "sleep", lambda _s: None)
     yield
     sb._down.update(fails=0, until=0.0)
+    sb._recovery_probe = False
 
 
 def _timing_out(_client):
@@ -136,3 +139,50 @@ def test_saturated_pool_refuses_extra_connections_instead_of_causing_a_connectio
     with pytest.raises(httpx.PoolTimeout):
         REAL_WITH_CLIENT(lambda client: "unexpected")
     make.assert_not_called()
+
+
+def test_in_flight_failures_do_not_extend_the_existing_pause(monkeypatch):
+    monkeypatch.setattr(sb.time,"monotonic",lambda:100.0)
+    sb._down.update(fails=sb._BREAK_AFTER-1,until=0.0)
+    sb._note_failed()
+    assert sb._down["until"] == 115.0
+    monkeypatch.setattr(sb.time,"monotonic",lambda:110.0)
+    sb._note_failed()
+    assert sb._down["until"] == 115.0
+
+
+def test_only_one_recovery_probe_contacts_database(monkeypatch):
+    sb._down.update(fails=sb._BREAK_AFTER,until=0.0)
+    monkeypatch.setattr(sb,"_make_pool_client",lambda:object())
+    calls=[]
+    def recover(client):
+        calls.append("probe")
+        with pytest.raises(httpx.ConnectTimeout):
+            REAL_WITH_CLIENT(lambda client:calls.append("extra"))
+        return "healthy"
+    assert REAL_WITH_CLIENT(recover) == "healthy"
+    assert calls == ["probe"]
+    assert not sb._recovery_probe
+    assert REAL_WITH_CLIENT(lambda client:"next") == "next"
+
+
+def test_queued_query_rechecks_pause_after_obtaining_slot(monkeypatch):
+    from types import SimpleNamespace
+    def acquire(**kwargs):
+        sb._down.update(fails=sb._BREAK_AFTER,until=sb.time.monotonic()+15)
+        return True
+    released=[]
+    monkeypatch.setattr(sb,"_slots",SimpleNamespace(acquire=acquire,release=lambda:released.append(True)))
+    with pytest.raises(httpx.ConnectTimeout):
+        REAL_WITH_CLIENT(lambda client:pytest.fail("Should not contact the database"))
+    assert released == [True]
+
+
+def test_failed_client_creation_is_counted_and_releases_probe(monkeypatch):
+    sb._down.update(fails=sb._BREAK_AFTER,until=0.0)
+    def fail(): raise httpx.ConnectTimeout("Cannot connect")
+    monkeypatch.setattr(sb,"_make_pool_client",fail)
+    with pytest.raises(httpx.ConnectTimeout):
+        REAL_WITH_CLIENT(lambda client:None)
+    assert sb._down["until"] > sb.time.monotonic()
+    assert not sb._recovery_probe

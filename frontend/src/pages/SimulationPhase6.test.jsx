@@ -1,7 +1,7 @@
 // Simulation audit, Phase 6 part 2 (model 1.6): settings card with confirmed figures, data check, model-update notice.
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 vi.mock("../api/client", () => ({
   apiRequest: vi.fn(async (path) => {
@@ -87,5 +87,46 @@ it("keeps the outlook as a table with the current month before forecast months",
   expect(rows[0].textContent).not.toContain("£560.00");
   expect(rows[1].textContent).toContain("Dec 2026");
   expect(table.closest("details")).toBeNull();
+  expect(table.compareDocumentPosition(container.querySelector("[data-analysis-details]")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(table.compareDocumentPosition(container.querySelector("[data-cash-ratios]")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(rows[0].lastElementChild.textContent).not.toContain("Actual to date");
+  for (const selector of ["[data-analysis-details]", "[data-summary-details]", "[data-cash-ratios]", "[data-current-month]"]) {
+    expect(container.querySelector(selector)?.tagName).toBe("DETAILS");
+    expect(container.querySelector(selector)?.hasAttribute("open")).toBe(false);
+  }
   expect(container.querySelector("[data-mobile-timeline]")).toBeNull();
+});
+
+
+it("offers a direct baseline retry after a timeout without waiting for optional analysis", async () => {
+  const { apiRequest } = await import("../api/client");
+  const original = apiRequest.getMockImplementation();
+  const previous = useAuthStore.getState();
+  let attempts = 0;
+  let allowSuccess = false;
+  apiRequest.mockImplementation(async (path, ...rest) => {
+    if (path.startsWith("/v1/scenario-intelligence/do-nothing/run")) {
+      attempts += 1;
+      if (!allowSuccess) throw new Error("Request timed out. Please try again.");
+      return { projection_id: "recovered", forecast: [], summary: {} };
+    }
+    return original(path, ...rest);
+  });
+  useAuthStore.setState({ planKey: "explorer", planStatus: "inactive", platformGrants: [], platformRestrictions: [] });
+  useWorkspaceStore.setState({ workspaceId: "baseline-retry" });
+  try {
+    render(<SimulationPage />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry baseline" })).toBeTruthy(), { timeout: 5000 });
+    const failedAttempts = attempts;
+    allowSuccess = true;
+    fireEvent.click(screen.getByRole("button", { name: "Retry baseline" }));
+    await waitFor(() => expect(attempts).toBeGreaterThan(failedAttempts));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry baseline" })).toBeNull());
+    const call = apiRequest.mock.calls.find(([path]) => path.includes("do-nothing/run"));
+    expect(call[3]).toEqual({ timeoutMs: 120000 });
+    expect(screen.getByText("Saved forecasts & actuals")).toBeTruthy();
+  } finally {
+    apiRequest.mockImplementation(original);
+    useAuthStore.setState(previous);
+  }
 });

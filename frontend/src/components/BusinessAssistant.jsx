@@ -1,4 +1,5 @@
 import { useAuthStore } from "../store/auth";
+import ChatMessageInput from "./ChatMessageInput";
 import { firstNameOf, getGreeting } from "../lib/greeting";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
@@ -10,8 +11,9 @@ import { apiRequest } from "../api/client";
 import ReadinessProgress from "./agent/ReadinessProgress";
 import ThinkingProgress from "./agent/ThinkingProgress";
 import ReadinessTasks from "./agent/ReadinessTasks";
+import {relatedServices} from "../lib/readinessApprovalReply";
 import FundingOptions from "./agent/FundingOptions";
-import { pendingAgentReply, resumeAgentReply } from "../lib/agent";
+import { pendingAgentReply, resumeAgentReply, stopAgentReply } from "../lib/agent";
 import { PostponeChoice, PreviewCard, SLOW, ScenarioCard, SegmentsCard, chatActions, said as sayDone } from "./agent/ChatActions";
 import { askFor, questionDefault, questionIsEmpty, questionNormalize, questionSummary, shows, useTaskFlow } from "./agent/TaskFlow";
 import { checkLines, linesFromText } from "./agent/AgentBits";
@@ -61,7 +63,7 @@ function toMessage(routed, businessId) {
     const many = (routed.runs || []).length > 1;
     message.link = many ? "/agent" : `/agent/runs/${run.id}`;
     if (!many) message.links = (run.outcome?.links || []).filter((l) => l.to).map((l) => ({ label: l.label, to: l.to }));
-    const cards = many ? [] : draftCards(message.links, run.outcome?.plan?.title || run.title);
+    const cards = many ? [] : run.review ? [{type:"preview",item:{...run.review,open:true}}] : draftCards(message.links, run.outcome?.plan?.title || run.title);
     if (cards.length) { message.cards = cards; message.link = null; message.links = []; }
   } else if (routed.kind === "remember") {
     message.remember = routed.can_save ? { fact: routed.fact, businessId } : null;      // nothing is remembered until the owner says so
@@ -83,6 +85,15 @@ function toMessage(routed, businessId) {
     message.prompts = (routed.offers || []).filter((o) => o.kind === "explain").map((o) => ({ label: o.label, prompt: o.prompt }));
   }
   if (!message.content) message.content = "I couldn't find a clear answer just yet.";
+  // A completed explanation gets useful service actions even when the model omitted them.
+  // Never replace a question, a price confirmation, or work still in progress.
+  if (routed.kind === "answer" && !message.prompts?.length && !message.content.includes("?") &&
+      !/\b(?:searching|working on|started|couldn't load|try again|failed)\b/i.test(message.content) &&
+      !(message.cards || []).some(card=>["progress","choose","idea_form","idea_inputs","preview"].includes(card.type)) &&
+      /\b(?:gap|gaps|risk|missing|unfinished|traction|next step|no sales|estimated)\b/i.test(message.content)) {
+    const related=relatedServices(message.content);
+    message.prompts=related.map(([,label,,prompt])=>({label,prompt}));
+  }
   return message;
 }
 
@@ -155,9 +166,25 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   // Closed on every load (the owner's test, 27 Oct: on a phone it covered the screen each time): opened by the button or a
   // message sent to it, and it stays open from page to page while the app is open
   const navigate = useInRouterContext() ? useNavigate() : (to) => window.location.assign(to);      // eslint-disable-line react-hooks/rules-of-hooks
-  const go = (to) => { noteCameFrom(chatId, to); navigate(to); };
+  const go = (to) => {
+    const check=String(to || "").match(/^\/check\/(pricing|customers|risks|funding|launch|idea)(?:[/?#]|$)/);
+    const words={pricing:"Help me price my product or service",customers:"Help me win more customers",risks:"Review my business risks",funding:"Help me get funding",launch:"Help me prepare my launch",idea:"Validate my business idea"};
+    if(check) {void send(words[check[1]]);return;}
+    noteCameFrom(chatId, to); navigate(to);
+  };
   useEffect(() => { try { localStorage.removeItem("ea_panel_open"); } catch { /* nothing kept */ } }, []);
   const [loading, setLoading] = useState(false);
+  const replyEpoch = useRef(0);
+  const [stopping, setStopping] = useState(false);
+  async function stopReply() {
+    setStopping(true);
+    try {
+      const result = await stopAgentReply(bizId);
+      replyEpoch.current += 1; setLoading(false);
+      push({ role: "assistant", content: result.message });
+    } catch (error) { push({ role: "assistant", content: error.message || "Could not stop yet. Please try again." }); }
+    finally { setStopping(false); }
+  }
   const [input, setInput] = useState("");
   // The conversation so far in this business is picked up again (it is shared with the Agent box).
   // The last conversation, brought back on every load (the owner's QA, 27 Oct); the others are in History
@@ -262,15 +289,32 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   // A task started from the chat stays in the chat: its questions open in a dialog over the page,
   // and what happens next is said here as a message. Its own page opens only from "See details".
   const [working, setWorking] = useState(false);
+  const trackedRun = useRef(null);
   const flow = useTaskFlow({
     say: (reply) => {
       setWorking(Boolean(reply?.working));
-      if (!reply || reply.working) return;
+      if (!reply) return;
+      if (reply.working) {
+        if (reply.runId) {
+          trackedRun.current = reply.runId;
+          setMessages(previous => {
+            const at = previous.findIndex(message => message.follow?.run_id === reply.runId && !message.follow.done);
+            if (at >= 0) return previous[at].content === reply.text ? previous : previous.map((message,index) => index === at ? {...message,content:reply.text} : message);
+            return [...previous,{role:"assistant",at:new Date().toISOString(),content:reply.text || "Working on your task…",follow:{run_id:reply.runId}}];
+          });
+        }
+        return;
+      }
       const links = (reply.links || []).filter((l) => l.to).map((l) => ({ label: l.label, to: l.to }));
       // The finished document as one card here: Review, Edit, Approve (and send) (the owner, 29 Oct)
       const cards = reply.review ? [{ type: "preview", item: { ...reply.review, open: true } }] : draftCards(links, reply.title);
-      setMessages((prev) => [...prev, { role: "assistant", at: new Date().toISOString(), content: [reply.text, reply.next].filter(Boolean).join(" "),
-        ...(cards.length ? { cards, link: null, links: [] } : { link: reply.runId ? `/agent/runs/${reply.runId}` : null, links }) }]);
+      setMessages((prev) => {
+        const message = { role:"assistant",at:new Date().toISOString(),content:[reply.text,reply.next].filter(Boolean).join(" "),
+          ...(cards.length ? {cards,link:null,links:[]} : {link:reply.runId ? `/agent/runs/${reply.runId}` : null,links}),
+          ...(reply.runId ? {follow:{run_id:reply.runId,done:true}} : {})};
+        const at = prev.findIndex(item => item.follow?.run_id === reply.runId && !item.follow.done);
+        return at < 0 ? [...prev,message] : prev.map((item,index) => index === at ? message : item);
+      });
     },
     onChanged: () => window.dispatchEvent(new CustomEvent("ea:credits:refresh")),
     onDetails: (runId, to) => { window.location.assign(to || `/agent/runs/${runId}`); },
@@ -302,7 +346,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     askTaskNext(true);
   }
   const chipsFor = (f, values) => {
-    const ask = (label, prompt = label) => ({ label: String(label).slice(0, 40), prompt });
+    const ask = (label, prompt = label) => ({ label: String(label), prompt });
     if (f.type === "customer") return [...(f.options || []).slice(0, 8).map((o) => ask(o.label)), ask(f.new_label?.replace(/^\+\s*/, "+ ") || "+ New customer")];
     if (f.type === "choice") return (f.options || []).slice(0, 8).map((o) => ask(o.label));
     if (f.type === "checkbox") return [ask("Yes"), ask("No")];
@@ -576,14 +620,14 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
 
   const sendDisabled = !String(input || "").trim() || loading;
   const resumedReply = useRef(null);
-  async function pickUpReply(businessId) {
+  async function pickUpReply(businessId, savedJob = null) {
     const owner = useAuthStore.getState().email;
     const stillHere = () => !gone.current && useWorkspaceStore.getState().workspaceId === businessId && useAuthStore.getState().email === owner;
     const restoreRequest = (previous, text) => !text || [...previous].reverse().find(m => m.role === "user")?.content === text
       ? previous : [...previous, { role: "user", content: text }];
     setLoading(true);
     try {
-      const pending = pendingAgentReply(businessId);
+      const pending = savedJob || pendingAgentReply(businessId);
       const snapshot = await resumeAgentReply(businessId, pending, { withContext: true });
       if (!stillHere()) return;
       if (snapshot.chat_id) setChatId(snapshot.chat_id);
@@ -594,7 +638,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       if (!stillHere() || error.code === "AGENT_REPLY_CONTEXT_CHANGED") return;
       if (error.chatId) setChatId(error.chatId);
       setMessages(previous => [...restoreRequest(previous, error.userMessage), { role: "assistant", content: error.message,
-        recoverReply: error.code === "AGENT_REPLY_PENDING", retryText: error.code === "AGENT_REPLY_FAILED" ? error.userMessage : null }]);
+        recoverReply: error.code === "AGENT_REPLY_PENDING" || Boolean(error.replyJob), replyJob:error.replyJob, retryText: error.code === "AGENT_REPLY_FAILED" ? error.userMessage : null }]);
     }
     finally { if (stillHere()) setLoading(false); }
   }
@@ -606,6 +650,36 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     resumedReply.current = pendingId;
     void pickUpReply(bizId);
   }, [bizId, restoredFor]); // Resume the saved job, never submit the funding request again.
+  useEffect(() => {
+    if (restoredFor !== bizId || loading) return;
+    const pending = [...messages].reverse().find(message => message.follow?.run_id && !message.follow.done);
+    const id = pending?.follow.run_id;
+    if (!id || trackedRun.current === id) return;
+    trackedRun.current = id;
+    void flow.follow({id,status:"running",title:"Saved task"});
+  }, [bizId,restoredFor,chatId,loading]);
+  useEffect(() => {
+    if (restoredFor !== bizId || !chatId) return undefined;
+    const interrupted=messages.some(message => message.recoverReply || /reply was interrupted|request is still saved/i.test(message.content || ""));
+    if (!interrupted) return undefined;
+    let live=true;
+    apiRequest(`/businesses/${encodeURIComponent(bizId)}/agent/chat/recovered-results?chat_id=${encodeURIComponent(chatId)}`).then(result => {
+      if (!live) return;
+      for (const snapshot of result.items || []) {
+        const parts=snapshot.result?.kind === "multi" ? snapshot.result.results || [] : [snapshot.result];
+        setMessages(previous => {
+          const existing=new Set(previous.flatMap(message=>(message.cards || []).filter(card=>card.type==="preview").map(card=>card.item?.draft_id)));
+          const recovered=parts.filter(part=>part?.run?.review?.draft_id && !existing.has(part.run.review.draft_id)).map(part=>({...toMessage(part,bizId),at:new Date().toISOString()}));
+          if (!recovered.length) return previous;
+          const anchor=previous.map(message=>message.role==="user" && message.content===snapshot.user_message).lastIndexOf(true);
+          const nextUser=previous.findIndex((message,index)=>index>anchor && message.role==="user");
+          const failed=previous.findIndex((message,index)=>index>anchor && (nextUser<0 || index<nextUser) && message.role==="assistant" && /reply was interrupted|request is still saved/i.test(message.content || ""));
+          return failed < 0 ? [...previous,...recovered] : previous.flatMap((message,index)=>index===failed ? recovered : [message]);
+        });
+      }
+    }).catch(()=>{});
+    return ()=>{live=false;};
+  }, [bizId,restoredFor,chatId]);
   // Named for the conversation, never the business (the owner, 27 Oct: "why is the chat name E2E Car Wash Abuja")
   const title = useMemo(() => {
     const first = messages.find((m) => m.role === "user")?.content;
@@ -723,7 +797,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     return () => { window.removeEventListener("ea:chat", onChat); window.removeEventListener(CHAT_REVIEW, review); };
   }, []);      // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function send(prefilledQuestion = "", { fresh = false, readinessItem = null, readinessList = null } = {}) {
+  async function send(prefilledQuestion = "", { fresh = false, readinessItem = null, readinessList = null, caseId = null } = {}) {
     let question = String(prefilledQuestion || input || "").trim();
     if (!question) return;
     if (readinessList) {
@@ -824,6 +898,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     setLoading(true);
 
     const agentBusinessId = useWorkspaceStore.getState().workspaceId;
+    const epoch = ++replyEpoch.current;
     try {
       if (!agentBusinessId) {
         setMessages((prev) => [...prev, { role: "assistant", content: "It looks like you haven't set up a workspace yet. Create one first and I'll be able to help with your business." }]);
@@ -831,9 +906,10 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       }
       // One Agent: every message goes to the same place. It answers from the records, runs the
       // task, or writes the answer itself. There is no second chat behind this one.
-      const routed = await submitAgentRequest({ businessId: agentBusinessId, text: question, sourceChannel: "text", background: true, chatId,
+      const routed = await submitAgentRequest({ businessId: agentBusinessId, text: question, sourceChannel: "text", background: true, chatId, caseId,
         ...(readinessItem ? { params: { readiness_item: readinessItem } } : {}),
         history: fresh ? [] : messages.slice(-18).filter((m) => (m.role === "user" || m.role === "assistant") && m.content) });
+      if (epoch !== replyEpoch.current) return;
       if (gone.current || useWorkspaceStore.getState().workspaceId !== agentBusinessId) {
         // Left before the reply came (a validation takes a while): saved into the conversation, so it is there on return (the owner, 29 Oct)
         const parts = (routed?.kind === "multi" ? routed.results || [] : [routed]).filter((r) => r && r.kind !== "workflow");
@@ -847,11 +923,12 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight, behavior: "smooth" });
       });
     } catch (error) {
-      if (gone.current || useWorkspaceStore.getState().workspaceId !== agentBusinessId || error.code === "AGENT_REPLY_CONTEXT_CHANGED") return;
-      setMessages((prev) => [...prev, { role: "assistant", content: error.code === "AGENT_REPLY_PENDING" || error.code === "AGENT_REPLY_FAILED" ? error.message : agentErrorMessage(error, "I couldn't do that right now. Nothing was changed; please try again."), recoverReply: error.code === "AGENT_REPLY_PENDING",
+      if (epoch !== replyEpoch.current || gone.current || useWorkspaceStore.getState().workspaceId !== agentBusinessId || error.code === "AGENT_REPLY_CONTEXT_CHANGED") return;
+      setMessages((prev) => [...prev, { role: "assistant", content: error.code === "AGENT_REPLY_PENDING" || error.code === "AGENT_REPLY_FAILED" ? error.message : agentErrorMessage(error, "I couldn't do that right now. Nothing was changed; please try again."),
+        replyJob:error.replyJob, recoverReply:error.code === "AGENT_REPLY_PENDING" || Boolean(error.replyJob),
         retryText: error.code === "AGENT_REPLY_FAILED" ? error.userMessage || question : null }]);
     } finally {
-      if (!gone.current && useWorkspaceStore.getState().workspaceId === agentBusinessId) setLoading(false);
+      if (epoch === replyEpoch.current && !gone.current && useWorkspaceStore.getState().workspaceId === agentBusinessId) setLoading(false);
     }
   }
 
@@ -888,7 +965,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     if (m.role !== "assistant") return { ...m, _i: i };
     const clean = replyMarkup(m.content);
     const prompts = m.quick && clean.text.includes("?") && !m.answersQuestion ? [] : m.prompts?.length ? m.prompts : clean.prompts;
-    return { ...m, content: clean.text, prompts, _i: i };
+    return { ...m, content: clean.text, links: [...(m.links || []), ...clean.links.filter(link => !(m.links || []).some(existing => existing.to === link.to))], prompts, _i: i };
   }).slice(1);
   // The greeting and its cards (approvals, the risk and its Simulate buttons) always, after a conversation brought back
   // (the owner, 28 Oct: "bring them back, after the conversation in time order")
@@ -910,8 +987,8 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       <h3 className="font-semibold">{c.result.headline || "Your check result"}</h3>
       {c.result.missing?.length > 0 && <ul className="mt-3 space-y-2">{c.result.missing.map((item, i) => <li key={i} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"><span>{item}</span><button type="button" disabled={loading} onClick={() => send(`Help me address this item from my ${c.goal || "business"} check: ${item}. Use my saved data and work through it here, one question at a time.`)} className="min-h-11 rounded-lg border border-brand-300 px-3 py-2 text-brand-700">Work on this</button></li>)}</ul>}
     </section>;
-    if (c.type === "options") return <FundingOptions key={key} item={c} />;
-    if (c.type === "readiness_tasks") return <ReadinessTasks key={key} item={c} businessId={bizId} busy={loading} onSend={send}
+    if (c.type === "options") return <FundingOptions key={key} item={c} onSend={send} busy={loading} />;
+    if (c.type === "readiness_tasks") return <ReadinessTasks key={key} item={c} businessId={bizId} busy={loading} onSend={send} onResponse={push}
       onUpdated={(result) => { setMessages(previous => previous.map(message => ({ ...message, cards: message.cards?.map(item => item.type === "readiness_tasks" && item.case_id === c.case_id ? result : item) }))); loadWaiting(); }} />;
     if (c.type === "download") return <ChatDownload key={key} item={c} />;
     if (c.type === "approvals" && waiting?.items?.length) return <WaitingCard key={key} businessId={bizId} items={waiting.items} count={n} onDone={loadWaiting} go={go} act={act} onEdit={startEdit} say={push} />;
@@ -930,11 +1007,11 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       </section>;
       return null;
     }
-    if (c.type === "first_value") return <div key={key} className="max-w-2xl" data-chat-first-value><FirstValueCard result={c.result} /></div>;
+    if (c.type === "first_value") return <div key={key} className="max-w-2xl" data-chat-first-value><FirstValueCard result={c.result} hideOpen embedded /></div>;
     if (c.type === "score_change") return <div key={key} data-readiness-card="score-change" className="w-fit rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">Readiness score: {c.before}/100 → {c.after}/100</div>;
     if (c.type === "risk" && risk) return <RiskCard key={key} risk={risk} onScenario={runScenario} onSegments={() => push(mine("Find new customer segments"), { role: "assistant", at: new Date().toISOString(), content: "I can research new customer segments for you.", cards: [{ type: "segments" }] })} />;
     if (c.type === "scenario") return <ScenarioCard key={key} card={c} />;
-    if (c.type === "preview") return <PreviewCard key={key} businessId={bizId} item={c.item} preview={c.preview} go={go} onEdit={startEdit} onDone={(m) => { sayDone(m); loadWaiting(); }}
+    if (c.type === "preview") return <PreviewCard key={key} businessId={bizId} item={c.item} preview={c.preview} go={go} onEdit={startEdit} onDone={(m,result) => { push({role:"assistant",at:new Date().toISOString(),content:m}); if(result?.run?.pending_question)void flow.follow(result.run); loadWaiting(); }}
       onConvert={(name) => send(`Convert the accepted quotation ${name || ""} to an invoice`.replace(/\s+/g, " ").trim())} />;
     if (c.type === "segments") return <SegmentsCard key={key} businessId={bizId} onDone={(m) => push({ role: "assistant", at: new Date().toISOString(), content: m })} onChanges={() => { setInput("For the customer segments, please change "); }} />;
     if (c.type === "work" && work.length) return <WorkCard key={key} work={work} go={go} />;
@@ -1004,7 +1081,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
               <div className={`min-w-0 ${message.check ? "flex-1" : ""}`}>
                 {message.content && <p className={`${bubble} bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-100`}><Rich text={message.content} /></p>}
                 {message.content ? <ReplyTools text={message.content} at={message.at} /> : message.at && <span className="mt-1 block text-[12px] text-slate-500">{clock(message.at)}</span>}
-                {message.recoverReply && <button type="button" disabled={loading} onClick={() => pickUpReply(bizId)} className="mt-2 min-h-11 rounded-lg border border-brand-300 px-3 py-2 text-sm font-semibold text-brand-700 disabled:opacity-50">Check reply</button>}
+                {message.recoverReply && <button type="button" disabled={loading} onClick={() => pickUpReply(bizId,message.replyJob)} className="mt-2 min-h-11 rounded-lg border border-brand-300 px-3 py-2 text-sm font-semibold text-brand-700 disabled:opacity-50">Check reply</button>}
                 {message.retryText && <button type="button" disabled={loading} onClick={() => { setInput(message.retryText); inputRef.current?.focus(); }} className="mt-2 min-h-11 rounded-lg border border-brand-300 px-3 py-2 text-sm font-semibold text-brand-700 disabled:opacity-50">Edit and retry</button>}
                 {message.check && <button type="button" onClick={() => send(message.check.said || "Help me continue this check")} className="mt-2 min-h-11 rounded-lg border border-brand-200 px-3 py-2 text-sm font-semibold text-brand-700">Continue this check here</button>}
                 {message.link && (
@@ -1020,13 +1097,16 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
                   </div>
                 )}
                 {(message.links || []).length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-2">{message.links.map((l) => <a key={l.to} href={l.to} onClick={(event) => {
-                    const match = /^\/(funding|launch)\/[^/?]+/.exec(l.to || "");
-                    if (match && !/^View workspace/i.test(l.label || "")) {
-                      event.preventDefault();
-                      void send(`List every remaining item on my ${match[1]} case here, including drafts waiting for review. Help me attend to them one at a time in this conversation.`);
-                    } else noteCameFrom(chatId, l.to);
-                  }} className="rounded-lg border border-brand-600 px-3 py-1.5 text-[13px] font-semibold text-brand-700 hover:bg-brand-50">{l.label}</a>)}</div>
+                  <div className="mt-2 flex flex-wrap gap-2">{message.links.map(l => {
+                    const match = /^\/(funding|launch)\/([^/?]+)/.exec(l.to || "");
+                    const style = "min-h-11 rounded-lg border border-brand-600 px-3 py-1.5 text-[13px] font-semibold text-brand-700 hover:bg-brand-50";
+                    if (/^\/(?!\/)/.test(l.to || "")) return <button key={l.to} type="button" className={style} onClick={() => {
+                      if (match && /[?&]tab=documents/.test(l.to)) void send(`Prepare my ${match[1]} pack using the available saved information`,{caseId:match[2]});
+                      else if (match && !/^View workspace/i.test(l.label || "")) void send(`List every remaining item on my ${match[1]} case here, including drafts waiting for review. Help me attend to them one at a time in this conversation.`);
+                      else go(l.to);
+                    }}>{l.label}</button>;
+                    return <a key={l.to} href={l.to} target="_blank" rel="noopener noreferrer" className={style}>{l.label}</a>;
+                  })}</div>
                 )}
               </div>
             </div>
@@ -1051,11 +1131,11 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
           <ChatAttachments businessId={bizId} disabled={loading || working} onPick={attachFile}
             onSaved={doc => void send(`Use my saved document “${doc.name || "Untitled file"}” in this conversation. Read its contents first.`)} />
           <label className="sr-only" htmlFor="agent-chat-input">Message</label>
-          <input ref={inputRef} id="agent-chat-input" autoComplete="off" value={input} onChange={(e) => setInput(e.target.value)} placeholder={editing ? `What should change in ${editing.title}?` : "Ask EnterprateAI anything…"} maxLength={4000}
+          <ChatMessageInput ref={inputRef} id="agent-chat-input" autoComplete="off" value={input} onChange={(e) => setInput(e.target.value)} placeholder={editing ? `What should change in ${editing.title}?` : "Ask EnterprateAI anything…"} maxLength={4000}
             className="min-w-0 flex-1 bg-transparent py-1.5 text-base text-slate-900 outline-none placeholder:text-slate-400 dark:text-slate-100" />
-          <button type="submit" aria-label="Send" disabled={sendDisabled} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-white hover:bg-brand-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800">
+          {loading ? <button type="button" aria-label="Stop response" title="Stop response" disabled={stopping} onClick={stopReply} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-white disabled:opacity-50"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg></button> : <button type="submit" aria-label="Send" disabled={sendDisabled} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-white hover:bg-brand-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800">
             <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z" /></svg>
-          </button>
+          </button>}
         </form>
       </div>
     </section>

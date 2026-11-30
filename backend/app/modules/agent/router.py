@@ -13,8 +13,9 @@ import uuid
 from functools import lru_cache
 from typing import Any
 
-from fastapi import File, UploadFile, APIRouter, Depends, HTTPException, Query, status
+from fastapi import Request, File, UploadFile, APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from app.modules.agent.reply_billing import shared_reply
 
 from app.modules.agent import config as agent_config
 from app.modules.agent import summary as summary_mod
@@ -211,6 +212,8 @@ def _public_run_body(run: dict, no_dashes) -> dict:
         # The last change made to the draft while it waited: who, which version, and what changed.
         "last_edit": state.get("last_edit") if run.get("status") == "awaiting_approval" else None,
         "outcome": state.get("outcome") or {},
+        **({"review":{"draft_id":state["draft"]["id"],"run_id":run["id"],"title":run_label(run),"open":True}}
+           if (state.get("draft") or {}).get("status") == "pending" and (state.get("draft") or {}).get("id") else {}),
         # C2: a task that ended with nothing to do (refused, or no data to work from) is its own state, never "Completed".
         # P2.18: what an automatic task spent, said in Recently Completed ("… · 2 credits"); a task the owner asked for is priced up front.
         **({"credits_used": _auto_spent(run)} if _auto_spent(run) else {}),
@@ -394,9 +397,11 @@ def _chat_message(m: dict) -> dict | None:
     f = m.get("follow") if isinstance(m.get("follow"), dict) else None
     follow = {"run_id": str(f["run_id"])[:64], **({"done": True} if f.get("done") else {})} if f and f.get("run_id") else None
     held = {k: _small(m.get(k)) for k in ("confirm", "task", "asks", "answers")}
+    job = m.get("replyJob") if isinstance(m.get("replyJob"),dict) else {}
+    reply_job = {key:str(job[key])[:128] for key in ("job_id","request_id") if job.get(key)}
     return {"role": role, "content": text, **({"links": links} if links else {}), **({"prompts": prompts} if prompts else {}),
             **({"cards": cards} if cards else {}), **({"at": at} if at else {}), **({"wait": wait} if wait and wait.get("history_id") else {}),
-            **({"follow": follow} if follow else {}), **({"announced": True} if m.get("announced") else {}), **{k: v for k, v in held.items() if v is not None}}
+            **({"follow": follow} if follow else {}), **({"recoverReply":True,"replyJob":reply_job} if reply_job else {}), **({"announced": True} if m.get("announced") else {}), **{k: v for k, v in held.items() if v is not None}}
 
 
 _CARD_TYPES = {"records", "result", "next", "score_change", "choose", "progress", "approvals", "idea_inputs", "viability", "launch_fit", "risk",
@@ -411,18 +416,21 @@ def _card_kept(x: dict) -> dict:
     if x.get("type") == "download":
         out.update({k: short(x.get(k), 200) for k in ("file_id", "name", "format", "business_id")})
     if x.get("type") == "readiness_tasks":
-        out.update({k: x[k] for k in ("score", "score_partial", "revision", "currency") if k in x})
+        out.update({k: x[k] for k in ("score", "score_partial", "revision", "currency", "filling_included", "approval_token", "bulk_approved") if k in x})
         out.update({"title": short(x.get("title")), "topic": short(x.get("topic")),
                     "items": [{"title": short(item.get("title"), 300), "detail": short(item.get("detail"), 600), "section": short(item.get("section"), 80),
                                "code": short(item.get("code"), 40) if item.get("code") else None, "review": item.get("review") if item.get("review") in ("documents", "attestation", "forecast", "evidence") else None,
-                               "has_values": bool(item.get("has_values")), "values": [{"label": short(v.get("label"), 300), "value": short(v.get("value"), 12000), **({"path": short(v["path"], 120)} if "path" in v else {}), **{flag: bool(v[flag]) for flag in ("draft", "document", "evidence") if flag in v}} for v in item.get("values") or [] if isinstance(v, dict)]}
+                               "has_values": bool(item.get("has_values")), **({"can_suggest":bool(item["can_suggest"])} if "can_suggest" in item else {}), **{k:short(item[k],700) for k in ("manual_reason","manual_action") if k in item}, **({"forecast_table":item["forecast_table"]} if isinstance(item.get("forecast_table"),dict) and _small(item["forecast_table"],20000) else {}), "values": [{"label": short(v.get("label"), 300), "value": short(v.get("value"), 12000), **({"path": short(v["path"], 120)} if "path" in v else {}), **{flag: bool(v[flag]) for flag in ("draft", "document", "evidence") if flag in v}} for v in item.get("values") or [] if isinstance(v, dict)]}
                               for item in x.get("items") or [] if isinstance(item, dict)],
                     "drafts": [{"label": short(d.get("label"), 300), "path": short(d.get("path"), 120), "value": short(d.get("value"), 12000), "source": short(d.get("source"), 300)}
                                for d in x.get("drafts") or [] if isinstance(d, dict)]})
+    if x.get("type") == "readiness_tasks" and isinstance(x.get("pack"), dict):
+        pack = x["pack"]
+        out["pack"] = {key: pack[key] for key in ("title", "to", "status", "total", "prepared", "message", "documents", "missing") if key in pack}
     if x.get("type") == "progress":
         out["topic"] = short(x.get("topic"))
     if x.get("type") == "options":
-        out.update({"title": short(x.get("title")), "message": short(x.get("message"), 600), "routes": x.get("routes") or []})
+        out.update({"title": short(x.get("title")), "case_title":short(x.get("case_title")), "message": short(x.get("message"), 600), "routes": x.get("routes") or []})
     if x.get("type") == "scenario":
         out.update({"title": short(x.get("title"), 120), "summary": short(x.get("summary"), 600), "months": x.get("months") if isinstance(x.get("months"), int) else None,
                     "worse": bool(x.get("worse")), "kind": short(x.get("kind"), 40),
@@ -449,6 +457,14 @@ async def _chats_of(user: dict, business_id: str) -> list[dict]:
 
 class ChatScenarioIn(BaseModel):
     kind: str = Field(pattern="^(order_reduction|payment_delay)$")
+
+
+@router.get("/businesses/{business_id}/agent/chat/recovered-results")
+async def recovered_chat_results(business_id:str,chat_id:str,user=Depends(get_current_user)):
+    from app.modules.agent.reply_jobs import recovered_for_chat
+    from app.core.supabase import read_cache
+    with read_cache():
+        return await recovered_for_chat(get_orchestrator(),user,business_id,chat_id)
 
 
 @router.post("/businesses/{business_id}/agent/chat/scenario")
@@ -565,6 +581,12 @@ async def agent_reply_by_request(business_id: str, request_id: str, user=Depends
     return await reply_jobs.status_for_request(get_orchestrator(), user, business_id, request_id)
 
 
+@router.post("/businesses/{business_id}/agent/replies/by-request/{request_id}/stop")
+async def stop_agent_reply(business_id: str, request_id: str, user=Depends(get_current_user)):
+    from app.modules.agent import reply_jobs
+    return await reply_jobs.stop(get_orchestrator(), user, business_id, request_id)
+
+
 @router.get("/businesses/{business_id}/agent/readiness-items/{topic}/{case_id}")
 async def readiness_items(business_id: str, topic: str, case_id: str, user=Depends(get_current_user)):
     if topic not in {"funding", "launch"}:
@@ -574,6 +596,50 @@ async def readiness_items(business_id: str, topic: str, case_id: str, user=Depen
     # get_subject applies the workspace, record and feature access checks.
     with read_cache():
         return await remaining_card(get_orchestrator(), user, business_id, topic, [], [{"case_id": case_id}])
+
+
+class ReadinessDraftIn(BaseModel):
+    revision: int = Field(ge=1)
+    code: str | None = Field(default=None, max_length=40)
+    path: str | None = Field(default=None, max_length=200)
+    title: str = Field(default="", max_length=700)
+
+
+@router.post("/businesses/{business_id}/agent/readiness-items/{topic}/{case_id}/draft-item")
+async def draft_readiness_item(business_id: str, topic: str, case_id: str, body: ReadinessDraftIn, request: Request, user=Depends(get_current_user)):
+    if topic not in {"funding", "launch"}:
+        raise HTTPException(404, "Check not found.")
+    from app.modules.agent.readiness_chat import work_on_item
+    from app.modules.readiness.router import _run
+    from app.core.supabase import read_cache
+    async def draft():
+        with read_cache():
+            return await _run(work_on_item(get_orchestrator(), user, business_id, "Prepare a proposal for the selected item for my review.",
+                {**body.model_dump(), "topic": topic, "case_id": case_id}, in_place=True))
+    task = asyncio.create_task(draft())
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=0.5)
+            if not done and await request.is_disconnected():
+                task.cancel()
+                raise HTTPException(499, "Drafting stopped.")
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+
+@router.post("/businesses/{business_id}/agent/readiness-items/{topic}/{case_id}/prepare-pack")
+async def prepare_readiness_pack(business_id: str, topic: str, case_id: str, user=Depends(get_current_user)):
+    if topic not in {"funding", "launch"}:
+        raise HTTPException(404,"Check not found.")
+    from app.modules.agent.readiness_packs import start
+    from app.modules.readiness.router import _run
+    from app.core.supabase import read_cache
+    with read_cache():
+        return {"card": await _run(start(get_orchestrator(),user,business_id,topic,case_id))}
 
 
 class ReadinessDecisionIn(BaseModel):
@@ -588,7 +654,26 @@ async def decide_readiness_item(business_id: str, topic: str, case_id: str, body
         raise HTTPException(404, "Check not found.")
     from app.modules.agent.readiness_chat import decide_item
     from app.modules.readiness.router import _run
-    return await _run(decide_item(get_orchestrator(), user, business_id, topic, case_id, body.code, body.revision, body.approve))
+    from app.core.supabase import read_cache
+    with read_cache():
+        return await _run(decide_item(get_orchestrator(), user, business_id, topic, case_id, body.code, body.revision, body.approve))
+
+
+class ReadinessApproveAllIn(BaseModel):
+    revision: int = Field(ge=1)
+    paths: list[str] = Field(default_factory=list, max_length=128)
+    codes: list[str] = Field(default_factory=list, max_length=128)
+
+
+@router.post("/businesses/{business_id}/agent/readiness-items/{topic}/{case_id}/approve-all")
+async def approve_all_readiness_items(business_id: str, topic: str, case_id: str, body: ReadinessApproveAllIn, user=Depends(get_current_user)):
+    if topic not in {"funding", "launch"}:
+        raise HTTPException(404, "Check not found.")
+    from app.modules.agent.readiness_chat import adopt_and_approve_all
+    from app.modules.readiness.router import _run
+    from app.core.supabase import read_cache
+    with read_cache():
+        return await _run(adopt_and_approve_all(get_orchestrator(), user, business_id, topic, case_id, body.revision, body.paths, body.codes))
 
 
 @router.get("/businesses/{business_id}/agent/readiness-work/{topic}/{case_id}")
@@ -874,7 +959,7 @@ async def _validate_idea(user: dict, body, known: dict) -> dict | None:
         task = asyncio.create_task(get_orchestrator().submit(AgentRequest(
             requesting_actor_id=user["id"], business_id=body.business_id, source_channel="ui_action", raw_input=f"Validate my idea: {idea}"[:500],
             requested_capability="idea_validation", params={"idea_for": "new", "idea": idea, "answers": {k: v for k, v in answers.items() if v not in (None, "")}},
-            locale=body.locale, confirmed=go), email=user.get("email")))
+            locale=body.locale, confirmed=go, background=True), email=user.get("email")))
         _IDEA_VALIDATION_TASKS.add(task)
         task.add_done_callback(_idea_validation_done)
         out = await asyncio.wait_for(asyncio.shield(task), timeout=45)
@@ -890,6 +975,8 @@ async def _validate_idea(user: dict, body, known: dict) -> dict | None:
                 "actions": [{"label": "Start", "kind": "explain", "prompt": "Start the idea validation"},
                             {"label": "Not now", "kind": "explain", "prompt": "Not now, no validation"}]}
     run = (out or {}).get("run") or {}
+    if run.get("id") and run.get("status") not in ("succeeded","failed","cancelled"):
+        return {"kind":"workflow","capability":"idea_validation","run":_public_run(run)}
     # The validation finishes behind the reply: waited for (half a minute at most) so the button opens its results, never the
     # empty form (the owner, 29 Oct: "how's this the result?")
     for _ in range(30):
@@ -919,7 +1006,9 @@ async def _validate_idea(user: dict, body, known: dict) -> dict | None:
     cur = _bz.currency_of(known)
     words = {"price": lambda v: f"price {_m(float(v), cur)}", "cost": lambda v: f"cost {_m(float(v), cur)} a sale", "monthly_sales": lambda v: f"{int(float(v))} sales a month"}
     offer = ", ".join(words[k](v) for k, v in est.items() if k in words)
+    review = _public_run(run).get("review") if run.get("id") else None
     return {"kind": "answer", "conversational": True,
+            **({"cards":[{"type":"preview","item":review}]} if review else {}),
             "message": f"{said} I filled in the Idea Validation form from your idea and records; its draft is waiting in Validation history for you to accept, modify or reject.",
             "actions": [{"label": "See your validation results", "to": results}, {"label": "Open the Idea Validation form", "to": form}],
             **({"message": f"{said} I filled in the Idea Validation form from your idea and records; its draft is waiting in Validation history for you to accept, "
@@ -992,6 +1081,7 @@ def _reads_once(fn):
 
 
 @router.post("/agent/requests")
+@shared_reply
 async def submit_request(body: AgentRequestIn, user=Depends(get_current_user)):
     """One entry point for the Assistant, dashboard actions, events and future voice (s4, s8)."""
     if body.source_channel not in USER_CHANNELS:
@@ -1858,6 +1948,7 @@ def _document_reference(kind: str, rec: dict, data: dict) -> str:
 
 
 @router.get("/businesses/{business_id}/agent/documents")
+@_reads_once
 async def list_documents(
     business_id: str,
     only: str | None = Query(default=None, alias="kind"),       # quotation | invoice | contract | proposal | purchase_order | credit_note | receipt
@@ -1887,6 +1978,7 @@ async def list_documents(
     fin = data.get("financials") or {}
     waiting = {a["run_id"]: a for a in pending}
     items: list[dict] = []
+    source_errors = []
 
     def task_for(key: str, record: dict) -> dict | None:
         """The task handling this document: one waiting for approval first, else the newest."""
@@ -1959,6 +2051,15 @@ async def list_documents(
             "updated_at": r.get("completed_at") or r.get("updated_at"), "run_id": r["id"], "approval_id": None, "can_edit": False, "from_agent": True,
             "to": out["links"][0].get("to"),
         })
+    try:
+        from app.modules.agent.readiness_packs import document_rows
+        readiness = await document_rows(orch,user,business_id)
+        pack_subjects = {row["subject_id"] for row in readiness}
+        items = [item for item in items if not (item.get("kind") == "funding_pack_draft" and str(item.get("id") or "").startswith("run:") and any(f"/funding/{cid}?" in str(item.get("to") or "") for cid in pack_subjects))]
+        items.extend(readiness)
+    except Exception:
+        source_errors.append("readiness_documents")
+        logger.warning("Readiness documents could not be included in the document list",exc_info=True)
     # Business plans as Blueprints lists them: one row a plan (its older copies are versions), named for its business
     from app.modules.agent import plans as plans_mod
     for p in (await plans_mod.for_business(orch, user, business_id, data))["items"]:
@@ -1990,8 +2091,8 @@ async def list_documents(
     if limit is not None:
         # `total` is what matches the filter and search; `all_total` and `counts` are every document, for the tab and the type list.
         return {"items": items[offset:offset + limit], "counts": counts, "total": len(items), "all_total": everything, "limit": limit, "offset": offset,
-                "kinds": _document_kinds()}
-    return {"items": items[:300], "counts": counts, "total": len(items), "all_total": everything, "kinds": _document_kinds()}
+                "source_errors": source_errors, "kinds": _document_kinds()}
+    return {"items": items[:300], "counts": counts, "total": len(items), "all_total": everything, "source_errors": source_errors, "kinds": _document_kinds()}
 
 
 # B9: documents the Agent prepares for review, by the task that makes them: (label, where the outcome keeps it).
@@ -2078,7 +2179,7 @@ async def _plans_waiting(user: dict, business_id: str) -> list[dict]:
     return out
 
 
-_PREPARED_KINDS = {"funding_pack_draft": ("Funding pack", "documents"), "business_plan_draft": ("Business plan", "plan"),
+_PREPARED_KINDS = {"launch_pack_document":("Launch pack document","document"), "funding_pack_draft": ("Funding pack", "documents"), "business_plan_draft": ("Business plan", "plan"),
                    "sales_letter_draft": ("Sales letter", "sales_letter")}
 
 
@@ -2105,6 +2206,7 @@ async def _rates_refreshed(business_id: str) -> bool:
 
 
 @router.get("/businesses/{business_id}/agent/summary")
+@_reads_once
 async def agent_summary(business_id: str, user=Depends(get_current_user)):
     try:
         s = await summary_mod.build_summary(get_orchestrator(), user["id"], business_id, user.get("email"), refresh_rates=True)

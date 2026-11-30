@@ -96,6 +96,18 @@ describe("the Agent Centre, a page at a time", () => {
     });
   });
   const mount = (at) => render(<MemoryRouter initialEntries={[at]}><Routes><Route path="/agent" element={<><AgentCentrePage /><Where /></>} /></Routes></MemoryRouter>);
+  it("recovers a failed task refresh when the connection returns",async()=>{
+    const workingFetch=globalThis.fetch;
+    let fail=true;
+    globalThis.fetch=vi.fn(async(url,...args)=>{
+      if(fail && String(url).includes("workflow-runs")) return new Response(JSON.stringify({message:"Database temporarily busy"}),{status:503});
+      return workingFetch(url,...args);
+    });
+    mount("/agent");
+    await screen.findByRole("button",{name:"Retry tasks"});
+    fail=false;fireEvent(window,new Event("online"));
+    await waitFor(()=>expect(screen.queryByRole("button",{name:"Retry tasks"})).toBeNull());
+  });
   const last = (pattern) => [...calls].reverse().find((c) => pattern.test(c.path));
   const tabNumber = (name) => within(screen.getByRole("tab", { name: new RegExp(`^${name}`) })).getByText(/^\d+$/).textContent;
 

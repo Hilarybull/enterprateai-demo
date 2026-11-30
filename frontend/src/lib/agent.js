@@ -95,6 +95,13 @@ function replyOwner(businessId) {
     }
   };
 }
+export async function stopAgentReply(businessId) {
+  const job = pendingAgentReply(businessId);
+  if (!job?.request_id) throw new Error("The request is still starting. Please try Stop again in a moment.");
+  const result = await apiRequest(`/businesses/${encodeURIComponent(businessId)}/agent/replies/by-request/${encodeURIComponent(job.request_id)}/stop`, "POST", {});
+  forgetReply(businessId, job, replyKey(businessId));
+  return result;
+}
 export function resumeAgentReply(businessId, job = pendingAgentReply(businessId), { withContext = false } = {}) {
   if (!job?.job_id && !job?.request_id) return Promise.reject(new Error("No pending reply was found."));
   const key = `${conversationGeneration}:${conversationKey(businessId)}:${job.job_id || job.request_id}`;
@@ -106,7 +113,7 @@ export function resumeAgentReply(businessId, job = pendingAgentReply(businessId)
     let errors = 0;
     let unavailableSince = null;
     const deadline = Date.now() + 240000;
-    const pendingError = message => { const error = new Error(message); error.code = "AGENT_REPLY_PENDING"; return error; };
+    const pendingError = message => { const error = new Error(message); error.code = "AGENT_REPLY_PENDING"; error.replyJob = {...job}; return error; };
     for (;;) {
       checkOwner();
       if (Date.now() >= deadline) throw pendingError("Your request is still saved. Check again to pick up the reply.");
@@ -143,6 +150,7 @@ export function resumeAgentReply(businessId, job = pendingAgentReply(businessId)
         forgetReply(businessId, job, storageKey);
         const error = new Error(result.message || "The reply couldn't finish. Please review your request before retrying.");
         error.code = "AGENT_REPLY_FAILED";
+        error.replyJob = {...job};
         error.userMessage = result.user_message;
         error.chatId = result.chat_id;
         throw error;
@@ -521,7 +529,13 @@ const FORM_CARDS = new Set(["choose", "findings", "pending", "next", "steps", "a
 // What to do next comes after the reply's words; results before them (the owner, 1 Nov: "next steps card should be after the chat")
 export const AFTER_WORDS = new Set(["next", "steps", "pending"]);
 export function cardsToShow(list, i, stillWorking = false) {
-  const cards = (list[i]?.cards || []);
+  // Result and next-step cards show the same readiness summary. Keep the
+  // latest one per case, including replies already saved in chat history.
+  const original = (list[i]?.cards || []).filter(card => card.type !== "readiness_tasks" ||
+    !list.slice(i + 1).some(message => (message.cards || []).some(newer => newer.type === "readiness_tasks" &&
+      newer.case_id === card.case_id && newer.topic === card.topic && Number(newer.revision || 0) >= Number(card.revision || 0))));
+  const cards = original.filter((card, index) => !card.case_id || !["result", "next"].includes(card.type) ||
+    !original.slice(index + 1).some(other => other.case_id === card.case_id && ["result", "next"].includes(other.type)));
   if (!cards.length) return cards;
   const later = list.slice(i + 1);
   const movedOn = later.some((m) => m.role === "user" || (m.cards || []).some((c) => FORM_CARDS.has(c.type)));

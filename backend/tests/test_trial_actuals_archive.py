@@ -41,12 +41,11 @@ def test_exhausted_trial_gates_ai_only(monkeypatch,balance,controlled,blocked):
     assert bool(result) == blocked
 
 
-def test_expired_trial_blocks_product_but_allows_upgrade_and_paid_team(monkeypatch):
+def test_expired_trial_retains_free_product_routes(monkeypatch):
     monkeypatch.setattr(access,'resolve_subscription',AsyncMock(return_value=SimpleNamespace(status='expired',current_period_end='2026-11-15')))
     monkeypatch.setattr(access,'effective_access',AsyncMock(return_value={'effective_plan':'explorer'}))
     req=lambda path:SimpleNamespace(url=SimpleNamespace(path=path))
-    with pytest.raises(HTTPException) as error:asyncio.run(_enforce_trial_access(req('/validation/me'),{'id':'u'}))
-    assert error.value.detail['error']=='TRIAL_EXPIRED'
+    asyncio.run(_enforce_trial_access(req('/validation/me'),{'id':'u'}))
     asyncio.run(_enforce_trial_access(req('/plans/checkout'),{'id':'u'}))
     monkeypatch.setattr(access,'effective_access',AsyncMock(return_value={'effective_plan':'decision_engine'}))
     asyncio.run(_enforce_trial_access(req('/validation/me'),{'id':'u'}))

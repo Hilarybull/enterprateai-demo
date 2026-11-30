@@ -57,6 +57,13 @@ it("keeps the reply score and loads next steps directly without another AI turn"
   expect(calls.some(call => call.path.includes("/agent/readiness-items/funding/funding-1"))).toBe(true);
 });
 
+it("offers concrete services for eligibility gaps when the agent omitted actions",async()=>{
+  replies=[{kind:"answer",conversational:true,message:"Your stock loan is at 65/100. Traction is unfinished. There are no sales or customer enquiries yet. The next step is to test customer demand."}];
+  await open(); await ask("Review my funding eligibility");
+  expect(await screen.findByRole("button",{name:"Research my customers"})).toBeTruthy();
+  expect(sent(/\/agent\/requests$/)).toHaveLength(1);
+});
+
 async function open() {
   // The Agent Centre's chat: always open there (the owner, 27 Oct)
   await act(async () => { render(<BusinessAssistant />); });
@@ -143,6 +150,24 @@ it("lets the owner review a failed saved message before choosing to send again",
   fireEvent.click(retry);
   expect(screen.getByPlaceholderText(/Ask EnterprateAI anything/).value).toBe("Keep the March funding deadline");
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" }));
+  expect(sent(/\/agent\/requests$/)).toHaveLength(0);
+});
+
+it("automatically restores a completed task's review card behind an interrupted reply", async () => {
+  sessionStorage.setItem("ea:agent:pending-reply:ws-2:ada@example.test",JSON.stringify({job_id:"failed-job"}));
+  const original=globalThis.fetch;
+  const result={kind:"workflow",run:{id:"finished-validation",status:"succeeded",summary:"Validation finished at 45/100.",review:{draft_id:"saved-validation",title:"Shoe polishing",open:true}}};
+  globalThis.fetch=vi.fn(async(url,init={})=>{
+    const path=String(url);
+    let body;
+    if (/\/agent\/replies\/failed-job$/.test(path)) body={state:"failed",user_message:"Start the idea validation",chat_id:"original-chat",message:"The reply was interrupted."};
+    else if(path.includes("/agent/chat/recovered-results")) body={items:[{job_id:"failed-job",user_message:"Start the idea validation",result}]};
+    else if(path.includes("/agent/chat/preview")) body={found:true,draft_id:"saved-validation",title:"Shoe polishing",text:"# Validation result\n\nScore: 45/100",editable:false};
+    return body ? new Response(JSON.stringify(body),{status:200}) : original(url,init);
+  });
+  await open();
+  expect(await screen.findByText("Score: 45/100")).toBeTruthy();
+  expect(screen.getByRole("button",{name:"Approve",exact:true})).toBeTruthy();
   expect(sent(/\/agent\/requests$/)).toHaveLength(0);
 });
 
@@ -305,6 +330,8 @@ it("the upload quick action opens the chat picker and follows the selected busin
   const picker = document.querySelector("[data-chat-file]");
   const click = vi.spyOn(picker, "click");
   act(() => { window.dispatchEvent(new CustomEvent("ea:chat-upload")); });
+  expect(screen.getByRole("menuitem",{name:/Upload a document/})).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem",{name:/Upload a document/}));
   expect(click).toHaveBeenCalledTimes(1);
   act(() => { useWorkspaceStore.setState({ workspaceId: "ws-9" }); });
   const file = new File(["Revenue,300"], "figures.csv", { type: "text/csv" });
@@ -321,13 +348,13 @@ it("old checklist links list the items in chat and each item continues there", a
     { kind: "answer", message: "What amount would you like to confirm?" }];
   render(<MemoryRouter initialEntries={["/agent"]}><BusinessAssistant waiting={{ count: 0, items: [] }} /><ChatLocation /></MemoryRouter>);
   await ask("Update my case");
-  await act(async () => { fireEvent.click(await screen.findByRole("link", { name: "See all 9" })); });
+  await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "See all 9" })); });
   expect(await screen.findByText("1. Confirm your target amount")).toBeTruthy();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Work on this" })); });
-  expect(screen.getByRole("button", { name: "I’ll answer" })).toBeTruthy();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Let the agent draft it" })); });
-  expect(await screen.findByText("What amount would you like to confirm?")).toBeTruthy();
-  expect(sent(/\/agent\/requests$/).at(-1).body.text).toContain("Confirm your target amount");
+  expect(screen.getByRole("button", { name: "I’ll fill it myself" })).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Help me fill this" })); });
+  expect(sent(/\/draft-item$/)).toHaveLength(1);
+  expect(sent(/\/draft-item$/)[0].body.title).toBe("Confirm your target amount");
+  expect(sent(/\/agent\/requests$/)).toHaveLength(2);
   expect(screen.getByTestId("chat-location").textContent).toBe("/agent");
 });
 
@@ -453,7 +480,7 @@ describe("the chat bubble is the Agent", () => {
     await open();
     await ask("What if I lose QA Round Six and then chase INV-7");
     expect(await screen.findByText(/monthly revenue would fall by 66\.7%\. I'll keep watching\./)).toBeTruthy();
-    expect(screen.getByText("Full scenario in Simulation").getAttribute("href")).toBe("/simulation");
+    expect(screen.getByRole("button",{name:"Full scenario in Simulation"})).toBeTruthy();
     expect(screen.getByText(/Prepared a reminder for INV-7\. It's in Needs Approval: nothing is sent until you approve it\./)).toBeTruthy();
     expect(screen.queryByText(/Open Simulation/)).toBeNull();
   });
@@ -521,7 +548,24 @@ describe("a priced task", () => {
 });
 
 describe("a draft made by a task", () => {
+  it("shows a saved validation result here with approve, edit inputs and reject controls", async () => {
+    replies=[{kind:"workflow",run:{id:"validation-run",status:"succeeded",summary:"Validation finished at 45/100.",review:{draft_id:"validation-draft",run_id:"validation-run",title:"Shoe polishing service",open:true}}}];
+    const original=globalThis.fetch;
+    globalThis.fetch=vi.fn(async(url,init)=>String(url).includes("/agent/chat/preview")
+      ? new Response(JSON.stringify({found:true,kind:"idea_validation",draft_id:"validation-draft",title:"Shoe polishing service",text:"# Shoe polishing service\n\nScore: 45/100\n\nTest customer demand.",editable:false,edit_to:"/validation?history_id=saved&history_type=v4_validation"}),{status:200})
+      : original(url,init));
+    await open();await ask("Show my validation result");
+    expect(await screen.findByText(/Test customer demand/)).toBeTruthy();
+    expect(screen.getByRole("button",{name:"Approve",exact:true})).toBeTruthy();
+    expect(screen.getByRole("button",{name:"Edit inputs"})).toBeTruthy();
+    expect(screen.getByRole("button",{name:"Reject",exact:true})).toBeTruthy();
+    expect(sent(/\/agent\/requests$/)).toHaveLength(1);
+  });
   it("is shown in the chat to approve, edit or reject, with its full page a link away", async () => {
+    const original=globalThis.fetch;
+    globalThis.fetch=vi.fn(async(url,init)=>String(url).includes("/agent/chat/preview")
+      ? new Response(JSON.stringify({found:true,draft_id:"d1",title:"yam farming",text:"# Business plan",editable:true}),{status:200})
+      : original(url,init));
     replies = [{ kind: "workflow", run: { id: "run1", status: "succeeded", title: "Business Plan Draft",
       outcome: { plan: { title: "yam farming" }, links: [{ label: "draft business plan", to: "/blueprint?tab=business-plans&review=d1" }] } },
       message: "Your business plan is ready to review." }];
@@ -606,4 +650,29 @@ describe("a reply reads like a good chat reply (the owner, 12 Nov: \"some nice r
     expect(await screen.findByText("It's £12 a year.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Register piclehdest.org for me" })).toBeNull();      // only the latest reply’s actions
   });
+});
+
+
+it("shows a Stop response control and stops the accepted reply", async () => {
+  const normalFetch = globalThis.fetch;
+  let resolvePoll;
+  globalThis.fetch = vi.fn(async (url, init = {}) => {
+    if (String(url).endsWith("/agent/requests")) return new Response(JSON.stringify({kind:"pending_reply",job_id:"job"}),{status:200});
+    if (String(url).endsWith("/stop")) {
+      calls.push({path:String(url),method:init.method});
+      return new Response(JSON.stringify({message:"Stopped. Any changes already completed are kept."}),{status:200});
+    }
+    if (String(url).includes("/agent/replies/job")) return new Promise(resolve => {resolvePoll = resolve;});
+    return normalFetch(url, init);
+  });
+  await open();
+  fireEvent.change(screen.getByLabelText("Message"), {target:{value:"Find funding"}});
+  fireEvent.click(screen.getByRole("button",{name:"Send"}));
+  const stop = await screen.findByRole("button",{name:"Stop response"});
+  await waitFor(() => expect(resolvePoll).toBeTruthy());
+  fireEvent.click(stop);
+  expect(await screen.findByText("Stopped. Any changes already completed are kept.")).toBeTruthy();
+  expect(screen.getByRole("button",{name:"Send"})).toBeTruthy();
+  await act(async () => resolvePoll(new Response(JSON.stringify({state:"failed",message:"Stopped at your request."}),{status:200})));
+  expect(screen.queryByText("Stopped at your request.")).toBeNull();
 });

@@ -211,9 +211,7 @@ export function useGoalFlow({ inApp = false } = {}) {
       const ws = chatWorkspace();
       const said = body.text || [...(offer.goals || []), ...(offer.tasks || [])].find((g) => g.key === body.key)?.label || "";
       if (!inApp && here && ws.business_id && said) {
-        const asked = await apiRequest("/agent/readiness-question", "POST", { business_id: ws.business_id, text: said }, { timeoutMs: 3000 }).catch(() => null);
-        // Funding and launch are conversations, in the chat panel (the owner, 27 Oct); any other case question, the dashboard Agent
-        if (asked?.converse || asked?.kind) { navigate(`/agent?chat=${encodeURIComponent(said)}`); return true; }
+        navigate(`/agent?chat=${encodeURIComponent(said)}`); return true;
       }
       const clientRequestId = globalThis.crypto?.randomUUID?.() || `start-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const startTask = (check) => apiRequest("/task-sessions", "POST", { ...body, client_request_id: clientRequestId, currency: body.currency || chatCurrency(), ...ws }, { ...check, timeoutMs: 60000 });
@@ -854,12 +852,19 @@ export function GoalTaskCard({ flow, placement = "column", compact = false }) {
   // The check done: one short line and a button to the result's own page, never the result in the chat (the owner's brief,
   // 25 Oct), from the landing page, the dashboard's Agent card and the Agent Centre alike
   const [done, setDone] = useState(null);      // { text, cta, to }
+  const navigationScroll = useRef({timer:null,frame:null});
+  useEffect(() => () => {
+    clearTimeout(navigationScroll.current.timer);
+    if (navigationScroll.current.frame != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(navigationScroll.current.frame);
+  }, []);
   const openPage = (to) => {
     flow.go(to, { state: { from: `${window.location.pathname}${window.location.search}` } });      // its "Back" returns here
     const top = () => { document.querySelector("[data-tour='content-area']")?.scrollTo?.({ top: 0 }); window.scrollTo?.(0, 0); };
     top();
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(top);
-    setTimeout(top, 80);      // opened at its top
+    clearTimeout(navigationScroll.current.timer);
+    if (navigationScroll.current.frame != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(navigationScroll.current.frame);
+    if (typeof requestAnimationFrame === "function") navigationScroll.current.frame = requestAnimationFrame(top);
+    navigationScroll.current.timer = setTimeout(top, 80);      // opened at its top
   };
   const checkRisks = async () => {
     const answers = Object.fromEntries(questions.filter((q) => values[q.key] !== "" && values[q.key] != null).map((q) => [q.key, values[q.key]]));

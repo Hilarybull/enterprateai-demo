@@ -21,6 +21,7 @@ def _db():
     try:
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, target TEXT NOT NULL, payload TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS credit_settlements (id TEXT PRIMARY KEY, action TEXT NOT NULL, payload TEXT NOT NULL)")
             yield db
     finally:
         db.close()
@@ -39,6 +40,21 @@ async def enqueue(target, payload, writer=None):
 
 
 async def flush_once():
+    with _db() as db:
+        settlements = db.execute("SELECT id,action,payload FROM credit_settlements ORDER BY rowid LIMIT 20").fetchall()
+    for key, action, raw in settlements:
+        try:
+            from app.modules.credits.service import commit_credits, release_credits
+            result = await (commit_credits if action == "commit" else release_credits)(**json.loads(raw))
+            if not result or not result.get("ok"):
+                return False
+            with _db() as db:
+                db.execute("DELETE FROM credit_settlements WHERE id=?", (key,))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Credit settlement deferred; it remains on disk", exc_info=True)
+            return False
     with _db() as db:
         rows = db.execute("SELECT id,target,payload FROM pending ORDER BY CASE target WHEN 'ai_usage_events' THEN 0 ELSE 1 END, rowid LIMIT 20").fetchall()
     for key, target, raw in rows:
@@ -61,6 +77,16 @@ async def flush_once():
             logger.warning("Telemetry delivery deferred; the event remains on disk", exc_info=True)
             return False
     return True
+
+
+async def defer_credit_settlement(action, generation_id, user_id, feature_code, no_hold=False):
+    if action not in ("commit", "release"):
+        raise ValueError("Unknown credit settlement")
+    payload = dict(generation_id=generation_id, user_id=user_id, feature_code=feature_code, no_hold=no_hold)
+    with _db() as db:
+        db.execute("INSERT OR IGNORE INTO credit_settlements VALUES (?, ?, ?)",
+                   (f"{action}:{generation_id}:{user_id}", action, json.dumps(payload)))
+    start()
 
 
 def start():

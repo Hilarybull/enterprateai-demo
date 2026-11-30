@@ -17,6 +17,7 @@ import SimulationAccuracyAdmin from "../components/admin/SimulationAccuracyAdmin
 import EmailsAdmin from "../components/admin/EmailsAdmin";
 import DiscountsAdmin from "../components/admin/DiscountsAdmin";
 import AgentSpend from "../components/admin/AgentSpend";
+import ReadinessPolicyAdmin from "../components/admin/ReadinessPolicyAdmin";
 import { ADMIN_NAV, AdminDateFilter, AdminDrawer, AdminHeader, AdminInsight, AdminSidebar, AdminTable, KpiTile, weeklySeries } from "../components/admin/AdminUI";
 import { moderatorAccess } from "../lib/directory";
 
@@ -2890,6 +2891,7 @@ export default function AdminPage() {
               )}
             </section>
 
+            <ReadinessPolicyAdmin />
             <AgentSpend usage={stats?.ai_usage} />
 
             {/* By feature + By model side by side */}
