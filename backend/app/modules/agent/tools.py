@@ -549,7 +549,8 @@ async def create_quotation_draft(tc: ToolContext, a: dict) -> dict:
             return {"quote_id": existing["id"], "reference": existing.get("reference"), "created": False}
         line_items = [{"id": new_id()[:8], "description": it["name"], "qty": str(it["quantity"]),
                        "unit_price": str(bz.money(it["unit_price"])), "cost_of_sales": str(bz.money(it.get("unit_cost") or 0)),
-                       "product_id": it.get("product_id"), "price_source": it["price_source"]} for it in items]
+                       "product_id": it.get("product_id"), "price_source": it["price_source"],
+                       **{key:it[key] for key in ("cost_known","vendor_id","supplier_link","supplier_due_date","supplier_bill_id") if key in it}} for it in items]
         subtotal = bz.money(sum(float(i["qty"]) * float(i["unit_price"]) for i in line_items))
         rate = float(vat_rate or 0)
         total = bz.money(subtotal + subtotal * rate / 100)
@@ -615,7 +616,8 @@ async def update_quotation_draft(tc: ToolContext, a: dict) -> dict:
         if items is not None:
             q["line_items"] = [{"id": new_id()[:8], "description": it["name"], "qty": str(it["quantity"]),
                                 "unit_price": str(bz.money(it["unit_price"])), "cost_of_sales": str(bz.money(it.get("unit_cost") or 0)),
-                                "product_id": it.get("product_id"), "price_source": it["price_source"]} for it in items]
+                                "product_id": it.get("product_id"), "price_source": it["price_source"],
+                       **{key:it[key] for key in ("cost_known","vendor_id","supplier_link","supplier_due_date","supplier_bill_id") if key in it}} for it in items]
             q["items"] = [{"product_id": it.get("product_id") or f"agent-{i}", "product_name": it["name"], "quantity": it["quantity"],
                            "unit_price": bz.money(it["unit_price"]), "unit_cost_of_sales": bz.money(it.get("unit_cost") or 0)}
                           for i, it in enumerate(items)]

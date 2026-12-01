@@ -69,7 +69,7 @@ How to work:
 - Use the available lookup tools before asking the owner to supply information they can retrieve. Read current business records, including employees and receipt history; read uploaded documents when referenced; search the web for current public information and open relevant sources. Cite the returned source links for web facts. Do not claim you cannot browse, fetch records or convert currencies without first trying the matching tool. A failed tool call is a lookup failure, not proof that the fact or record does not exist. Explain that specific failure and offer a useful retry. Use convert_currency for exchange-rate calculations rather than inventing a rate from memory or a search snippet.
 - Invoices and quotations: you need who it's for and each item's name, quantity and price. Use the catalogue price when the \
 item is in it. Ask only for what is still missing, all in one short question. For an invoice the customer's email is \
-optional: if they say "later", "skip", "no email" or similar, leave it empty. A quotation needs the email. Never ask about \
+optional: if they say "later", "skip", "no email" or similar, leave it empty. The same rule applies to quotations: email is needed for sending, not for preparing a review draft. Never ask about \
 discounts, notes, due dates or VAT unless they bring them up or a tool result asks for them.
 - When you have what a tool needs, call it. A message can also be a side question or a change while a task is in progress: \
 answer it, then carry on with the task.
@@ -147,7 +147,7 @@ TOOLS: list[dict] = [
                                      "due_date": {"type": "string"}, "notes": {"type": "string"}, "vat_rate": {"type": "string"},
                                      "price_agreed": {"type": "boolean"}}}},
     {"name": "create_quote", "strict": True,
-     "description": "Draft a quotation. It waits for the owner's approval before anything is sent. The customer's email is needed. "
+     "description": "Draft a quotation. It waits for the owner's approval before anything is sent. The customer's email is needed only when sending; leave it empty to prepare a review draft. "
                     "Leave notes and vat_rate as empty strings when not said.",
      "input_schema": {"type": "object", "additionalProperties": False,
                       "required": ["customer_name", "customer_email", "items", "notes", "vat_rate", "price_agreed"],
@@ -248,13 +248,11 @@ def _answers(data: dict, args: dict, *, quote: bool) -> tuple[dict, list[str]]:
     if email and not _EMAIL.match(email):
         missing.append("a valid email address for the customer (or leave it for later)" if not quote else "the customer's email address")
         email = ""
-    if quote and not email and "the customer's email address" not in missing:
-        missing.append("the customer's email address")
     on_record = next((c for c in _catalogue(data).get("customers") or [] if _same(c.get("name"), name)), None) if name else None
     a: dict[str, Any] = {"customer_id": on_record["id"]} if on_record else {"customer_id": "new", "customer_name": name}
     if email:
         a["customer_email"] = email
-    elif not quote and not (on_record or {}).get("email"):
+    elif not (on_record or {}).get("email"):
         a["email_later"] = True      # drafted now; the address is asked for when it's sent
     products = _catalogue(data).get("products") or []
     items = []
@@ -286,7 +284,7 @@ def _answers(data: dict, args: dict, *, quote: bool) -> tuple[dict, list[str]]:
         a["notes"] = str(args["notes"]).strip()
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(args.get("due_date") or "")):
         a["due_date"] = args["due_date"]
-    vat = str(args.get("vat_rate") or "").strip().rstrip("%")
+    vat = str(args["vat_rate"] if args.get("vat_rate") is not None else "").strip().rstrip("%")
     if vat:
         try:
             a["vat_rate"] = float(vat)
@@ -306,7 +304,7 @@ async def _document(orch, user: dict, business_id: str, data: dict, args: dict, 
     what = "quotation" if quote else "invoice"
     name = answers.get("customer_name") or next((c.get("name") for c in _catalogue(data).get("customers") or [] if c.get("id") == answers.get("customer_id")), "")
     out = await orch.submit(AgentRequest(requesting_actor_id=user["id"], business_id=business_id, source_channel="text",
-                                         raw_input=f"Create a {what} for {name}"[:500], requested_capability=capability, params={},
+                                         raw_input=f"Create a {what} for {name}"[:500], requested_capability=capability, params={"answers": answers},
                                          confirmed=bool(args.get("price_agreed")), background=False), email=user.get("email"))
     kind = (out or {}).get("kind")
     if kind == "needs_confirmation":

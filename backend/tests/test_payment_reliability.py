@@ -50,7 +50,8 @@ def test_async_checkout_uses_real_item_period_and_retries_failed_fulfilment(monk
     asyncio.run(scenario())
 
 
-def test_renewal_credits_are_keyed_by_invoice(monkeypatch):
+@pytest.mark.parametrize('subscription_status,stored_status', [('active','active'),('canceled','cancelled'),('past_due','past_due')])
+def test_renewal_credits_are_keyed_by_invoice(monkeypatch,subscription_status,stored_status):
     invoice={"id":"in_one","billing_reason":"subscription_cycle","customer":"cus_one","parent":{"subscription_details":{"subscription":"sub_one"}}}
     req=prepare(monkeypatch,"invoice.paid",invoice)
     monkeypatch.setattr(plans.addon_svc,"is_addon_subscription",AsyncMock(return_value=False))
@@ -58,8 +59,27 @@ def test_renewal_credits_are_keyed_by_invoice(monkeypatch):
     grant=AsyncMock(return_value=True)
     monkeypatch.setattr(plans,"_grant_payment_credits_once",grant)
     monkeypatch.setattr(plans,"_create_referral_reward",AsyncMock())
+    sub={"status":subscription_status,"current_period_start":1795000000,"current_period_end":1797678400}
+    monkeypatch.setattr(plans,"_stripe_client",lambda:SimpleNamespace(subscriptions=SimpleNamespace(retrieve=lambda _:sub)))
+    saved=AsyncMock()
+    monkeypatch.setattr("app.core.supabase.sb_update",saved)
     asyncio.run(plans.stripe_webhook(req))
     assert grant.await_args.args[2] == "invoice:in_one"
+    assert saved.await_args.kwargs['payload']['status']==stored_status
+    assert saved.await_args.kwargs['payload']['current_period_end']==datetime.fromtimestamp(1797678400,timezone.utc).isoformat()
+
+
+def test_renewal_retries_when_access_update_cannot_be_verified(monkeypatch):
+    req=prepare(monkeypatch,'invoice.paid',{'id':'in_retry','billing_reason':'subscription_cycle','customer':'cus_one','subscription':'sub_one'})
+    monkeypatch.setattr(plans.addon_svc,'is_addon_subscription',AsyncMock(return_value=False))
+    monkeypatch.setattr(plans,'sb_select',AsyncMock(return_value={'user_id':'u','plan_key':'starter_insight','stripe_subscription_id':'sub_one'}))
+    monkeypatch.setattr(plans,'_stripe_client',lambda:SimpleNamespace(subscriptions=SimpleNamespace(retrieve=lambda _: {})))
+    grant=AsyncMock()
+    monkeypatch.setattr(plans,'_grant_payment_credits_once',grant)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(plans.stripe_webhook(req))
+    assert error.value.status_code==503
+    grant.assert_not_awaited()
 
 
 def test_payment_grant_uses_atomic_rpc_and_requires_confirmation(monkeypatch):

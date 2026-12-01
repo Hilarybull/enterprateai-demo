@@ -1,3 +1,4 @@
+import { SANDBOX_ENABLED } from "../lib/sandbox";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import InlineAlert from "../components/InlineAlert";
@@ -590,12 +591,12 @@ export default function LoginPage() {
                 {isSignup ? "Sign in" : "Create account"}
               </button>
             </p>
-            <div className="lg-demo">
+            {SANDBOX_ENABLED && <div className="lg-demo">
               <button type="button" onClick={tryDemo} disabled={demoLoading}>
                 {demoLoading ? "Loading demo..." : "Explore the demo"}
               </button>
               {demoError ? <p>{demoError}</p> : null}
-            </div>
+            </div>}
           </div>
 
           <div className="lg-secure">

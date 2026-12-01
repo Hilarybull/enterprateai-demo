@@ -2543,8 +2543,9 @@ class Orchestrator:
                     qty, price, name = float(it.get("quantity") or 0), float(it.get("unit_price") or 0), str(it.get("name") or "").strip()
                     if qty <= 0 or price < 0 or not name:
                         raise Conflict("invalid_edit", "Each line needs a name, a quantity above 0 and a price of 0 or more.")
-                    lines.append({"id": new_id()[:8], "description": name, "qty": str(int(qty) if qty.is_integer() else qty), "unit_price": str(bz.money(price)),
-                                  "cost_of_sales": "0", "product_id": it.get("product_id")})
+                    lines.append({"id": it.get("id") or new_id()[:8], "description": name, "qty": str(int(qty) if qty.is_integer() else qty), "unit_price": str(bz.money(price)),
+                                  "cost_of_sales": str(bz.money(it.get("unit_cost") or 0)), "product_id": it.get("product_id"),
+                                  **{key:it[key] for key in ("cost_known","vendor_id","supplier_link","supplier_due_date","supplier_bill_id") if key in it}})
                 if not lines:
                     raise Conflict("invalid_edit", "An invoice needs at least one line.")
                 record["line_items"] = lines
@@ -2659,6 +2660,13 @@ class Orchestrator:
                     rec["amount"] = rec["total_amount"] = amounts["total"]
                     if "line_items" in record:
                         rec["description"] = ", ".join(i["description"] for i in amounts["items"])
+                if coll == "invoices" and "line_items" in record:
+                    rec["cost_of_sales"] = bz.money(sum(float(line.get("qty") or 0) * float(line.get("cost_of_sales") or 0) for line in rec["line_items"]))
+                    if any(line.get("vendor_id") for line in rec["line_items"]):
+                        from app.shared.supplier_costs import prepare_supplier_costs
+                        patch={"financials":{"invoices":[rec],"expenses":(d.get("financials") or {}).get("expenses") or []}}
+                        prepare_supplier_costs(patch,d)
+                        d.setdefault("financials",{})["expenses"]=patch["financials"]["expenses"]
                 rec["updated_at"] = self.rt.clock().isoformat()
             await self.rt.business.mutate(run["business_id"], _apply)
             if coll == "proposals":      # its copy in Business Blueprints says what the proposal now says
@@ -2690,6 +2698,15 @@ class Orchestrator:
         waiting = next((a for a in await self.rt.store.list_approvals(run_id=run_id) if a["status"] == APPROVAL_PENDING), None)
         if not waiting or waiting.get("tool_id") not in self.EDITABLE_TOOLS:
             raise Conflict("edit_not_supported", "This task has no draft that can be edited.")
+        if changes.get("items") is not None and waiting["tool_id"] in ("send_invoice", "send_quotation"):
+            from app.modules.agent.sales_costs import edited_line_details
+            saved = await self.rt.business.load(run["business_id"])
+            key, collection = ("quote_id", bz.quotes_key(saved)) if waiting["tool_id"] == "send_quotation" else ("invoice_id", "invoices")
+            original = bz.find(bz.records(saved, collection), run["state"].get(key)) or {}
+            try:
+                changes = {**changes, "items": edited_line_details(changes["items"], original.get("line_items") or original.get("items") or [])}
+            except (ValueError, TypeError):
+                raise Conflict("invalid_edit", "Delivery cost must be zero or more.") from None
         if waiting["tool_id"] != "send_quotation":
             return await self._edit_document(run, actor, waiting, changes)
         if not run["state"].get("quote_id"):
@@ -2711,7 +2728,8 @@ class Orchestrator:
                 # A catalogue item left at its catalogue price is still "Catalogue price"; anything else was typed here.
                 listed = product is not None and abs(price - float(product_price(product) or 0)) < 0.005 and name == str(product.get("name") or "").strip()
                 items.append({"product_id": it.get("product_id") if product else None, "name": name, "quantity": int(qty) if qty.is_integer() else qty,
-                              "unit_price": price, "unit_cost": float(product_cost(product) or 0) if product else 0,
+                              "unit_price": price, "unit_cost": float(it["unit_cost"]) if it.get("unit_cost") not in (None, "") else float(product_cost(product) or 0) if product else 0,
+                              **{key:it[key] for key in ("id","cost_known","vendor_id","supplier_link","supplier_due_date","supplier_bill_id") if key in it},
                               "price_source": "catalogue" if listed else "user_edited"})
             if not items:
                 raise Conflict("invalid_edit", "A quotation needs at least one line.")

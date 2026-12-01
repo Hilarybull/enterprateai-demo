@@ -737,6 +737,27 @@ async def stripe_webhook(request: Request):
             if sub_row and sub_row.get("user_id") and sub_row.get("plan_key"):
                 user_id = sub_row["user_id"]
                 plan_key = sub_row["plan_key"]
+                # A recovered payment must restore access even if subscription.updated
+                # is delayed. Read the current subscription so replayed old invoices
+                # cannot reopen a subscription that has since ended.
+                try:
+                    current_sub = _stripe_client().subscriptions.retrieve(inv_sub_id)
+                    period_start, period_end = _period_iso(current_sub)
+                    if not period_start or not period_end:
+                        raise ValueError("Renewal subscription period is required")
+                    current_status = _obj_get(current_sub, "status")
+                    if not current_status:
+                        raise ValueError("Renewal subscription status is required")
+                    from app.core.supabase import sb_update
+                    await sb_update("user_subscriptions", payload={
+                        "status": "cancelled" if current_status == "canceled" else current_status,
+                        "current_period_start": period_start,
+                        "current_period_end": period_end,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }, filters=[("stripe_subscription_id", "eq", inv_sub_id)])
+                except Exception as e:
+                    logger.error("Failed to sync renewed subscription %s: %s", inv_sub_id, e)
+                    raise HTTPException(503, "Renewal access fulfilment pending; retry delivery") from e
                 try:
                     invoice_id = str(_obj_get(invoice, "id") or "")
                     if not invoice_id:

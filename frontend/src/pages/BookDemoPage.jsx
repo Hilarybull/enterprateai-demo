@@ -1,3 +1,4 @@
+import { SANDBOX_ENABLED } from "../lib/sandbox";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { apiRequest } from "../api/client";
@@ -166,6 +167,7 @@ export default function BookDemoPage() {
         <div className="pointer-events-none absolute -top-20 right-0 h-64 w-64 rounded-full bg-brand-500/40 blur-3xl" />
 
         <div className="relative">
+          {SANDBOX_ENABLED ? <>
           <p className="mb-2 text-xs font-bold uppercase tracking-widest text-brand-300">Interactive Sandbox</p>
           <h1 className="text-3xl font-extrabold leading-tight tracking-tight sm:text-4xl">
             Try EnterprateAI.<br />No sign-up needed.
@@ -189,6 +191,11 @@ export default function BookDemoPage() {
             Or{" "}
             <Link to="/login?signup=1" onClick={exitDemoMode} className="text-white/80 underline underline-offset-2 hover:text-white transition">create your own free account</Link>
           </p>
+          </> : <>
+            <p className="mb-2 text-xs font-bold uppercase tracking-widest text-brand-300">Personal demo</p>
+            <h1 className="text-3xl font-extrabold leading-tight tracking-tight sm:text-4xl">See EnterprateAI in action.</h1>
+            <p className="mt-4 text-base leading-relaxed text-white/80">Tell us what you want to explore and we’ll arrange a walkthrough for your business.</p>
+          </>}
         </div>
 
         {/* Feature list */}

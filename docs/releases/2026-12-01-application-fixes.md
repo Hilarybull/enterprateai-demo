@@ -2,6 +2,14 @@
 
 Includes the current application fixes for agent understanding and follow-ups, invoice/quotation costs and suppliers, approval persistence and feedback, chat result recovery, idea-specific validation context, document presentation, trial credits and simulation display. Environment files and deployment secrets are not part of this release.
 
+## Follow-up fixes
+
+Invoice and quotation price edits retain internal costs and supplier links. Document previews use the current approval and offer approval without sending even when the customer email is missing. Quotation creation keeps supplied email and zero VAT across follow-ups, and permits preparing a draft before adding an email. Public sandbox launch entries are paused.
+
+Renewal payment delivery now refreshes access from the current Stripe subscription as well as allocating credits. A delayed subscription event no longer leaves a recovered subscriber on expired access. Replayed payments use the current subscription status, and unverifiable updates request redelivery.
+
+Verification: 63 focused document/backend tests, 74 approval/chat interface tests and 65 public-route tests passed; the frontend build passed. Payment/signup/entitlement checks passed 25 tests, followed by 22 payment lifecycle checks including renewal recovery, ended-subscription replay and retry. The local invoice was checked through price edits, approval without sending, scrolling, refreshing, reopening and a 390-pixel viewport. The final live quotation retest remains outstanding because Chrome disconnected. No real customer email or payment was sent. No additional migration is required for these follow-up fixes.
+
 ## Database migrations
 
 Apply against each environment database in numerical order where not already applied:

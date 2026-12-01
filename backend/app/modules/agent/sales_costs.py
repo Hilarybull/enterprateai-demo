@@ -49,3 +49,34 @@ def cost_fields(items, data, answers=None):
         if not due and not (re.search(r'\d+',terms) or re.search(r'cash|immediate|on receipt',terms,re.I)):
             fields.append({'key':f'supplier_due_{index}','label':f'Supplier payment due date for {label}','type':'date','required':True})
     return fields
+
+
+def edited_line_details(items, previous):
+    """Carry a matched sale line's internal costs through a price or quantity edit."""
+    def name(line):
+        return str(line.get('name') or line.get('description') or line.get('product_name') or '').strip().casefold()
+    result=[]
+    for item in items:
+        prior=None
+        for key, value in [('id',item.get('id') or item.get('line_id')),('product_id',item.get('product_id')),('name',name(item))]:
+            if value in (None,''): continue
+            matches=[line for line in previous if (name(line) if key=='name' else line.get(key))==value]
+            if len(matches)==1:
+                prior=matches[0];break
+        if prior is None and len(items)==len(previous)==1:
+            prior=previous[0]
+        prior=prior or {}
+        details={key:prior[key] for key in ('id','product_id','vendor_id','supplier_link','supplier_due_date','supplier_bill_id','cost_known') if key in prior}
+        for key in ('unit_cost','cost_of_sales','unit_cost_of_sales'):
+            if prior.get(key) not in (None,''):
+                details['unit_cost']=prior[key];break
+        merged={**details,**item}
+        if merged.get('unit_cost') not in (None,''):
+            value=float(merged['unit_cost'])
+            if not math.isfinite(value) or value<0: raise ValueError('Delivery cost must be zero or more.')
+            merged.update(unit_cost=value,cost_known=True)
+        if item.get('supplier_link') in ('none','later'):
+            merged.pop('vendor_id',None)
+            merged.pop('supplier_bill_id',None)
+        result.append(merged)
+    return result

@@ -83,3 +83,61 @@ def test_quotation_for_unpriced_catalogue_item_uses_supplied_price_and_asks_only
     assert quote['total_amount'] == 125000
     assert quote['line_items'][0]['description'] == 'Food'
     assert not env.comms.sent
+
+
+
+def test_invoice_price_and_quantity_edits_keep_its_costs_and_supplier_bill():
+    env=Env()
+    env.businesses['A']['data']['catalogue']['vendors']=[{'id':'v1','name':'Kitchen','payment_terms':'Net 14'}]
+    task=env.submit(capability='new_invoice',channel='ui_action')['run']
+    task=run(env.orch.provide_input(task['id'],OWNER,{'customer_id':'c1','items':[{'name':'Meal','quantity':2,'unit_price':300,'unit_cost':100,'vendor_id':'v1'}],'vat_rate':0}))
+    before=env.fin['invoices'][-1]
+    line_id=before['line_items'][0]['id'];bill_id=env.fin['expenses'][0]['id']
+    old_approval=env.pending(task)[0]['id']
+    changed=run(env.orch.edit_draft(task['id'],OWNER,{'items':[{'name':'Meal','quantity':3,'unit_price':350}]}))
+    invoice=env.fin['invoices'][-1];line=invoice['line_items'][0]
+    assert changed['status']=='awaiting_approval'
+    assert float(line['cost_of_sales'])==100 and line['vendor_id']=='v1'
+    assert line['id']==line_id and invoice['cost_of_sales']==300
+    assert len(env.fin['expenses'])==1 and env.fin['expenses'][0]['id']==bill_id
+    assert env.fin['expenses'][0]['amount']==300
+    assert env.pending(changed)[0]['id']!=old_approval
+    assert not env.comms.sent
+
+
+def test_invoice_edit_keeps_deferred_supplier_and_can_change_its_cost_explicitly():
+    env=Env();task=env.submit(capability='new_invoice',channel='ui_action')['run']
+    task=run(env.orch.provide_input(task['id'],OWNER,{'customer_id':'c1','items':[{'name':'House Agency','quantity':1,'unit_price':300,'unit_cost':100,'supplier_link':'later'}],'vat_rate':0}))
+    task=run(env.orch.edit_draft(task['id'],OWNER,{'items':[{'name':'House Agency','quantity':1,'unit_price':350}]}))
+    line=env.fin['invoices'][-1]['line_items'][0]
+    assert float(line['cost_of_sales'])==100 and line['supplier_link']=='later'
+    run(env.orch.edit_draft(task['id'],OWNER,{'items':[{'name':'House Agency','quantity':1,'unit_price':350,'unit_cost':120}]}))
+    assert env.fin['invoices'][-1]['cost_of_sales']==120
+
+
+def test_quotation_price_edit_keeps_the_delivery_cost_saved_on_its_line():
+    from test_agent import ENQUIRY
+    env=Env()
+    task=env.submit(capability='enquiry_to_quote',params=dict(ENQUIRY))['run']
+    assert task['status']=='awaiting_approval'
+    quote=env.fin['quotes'][0];cost=float(quote['line_items'][0]['cost_of_sales'])
+    run(env.orch.edit_draft(task['id'],OWNER,{'items':[{'name':'Strategy Workshop','quantity':3,'unit_price':1600}]}))
+    assert float(env.fin['quotes'][0]['line_items'][0]['cost_of_sales'])==cost
+    assert env.fin['quotes'][0]['cost_of_sales']==3*cost
+
+
+
+def test_quotation_without_email_is_drafted_and_cannot_be_emailed_until_address_is_added():
+    env=Env()
+    args={'customer_name':'QA Cedar Ltd','customer_email':'','items':[{'name':'Lunch meals','quantity':50,'unit_price':25}],'vat_rate':0}
+    result=run(chat_agent._use(env.orch,{'id':OWNER,'email':OWNER},'A',env.businesses['A']['data'],SimpleNamespace(),'create_quote',args))
+    assert 'final' in result,result
+    task=result['final']['run']
+    assert task['status']=='awaiting_approval',task
+    assert env.fin['quotes'][-1]['total_amount']==1250
+    assert not env.comms.sent
+    approval=env.pending(task)[0]
+    sent=run(chat_agent._use(env.orch,{'id':OWNER,'email':OWNER},'A',env.businesses['A']['data'],SimpleNamespace(),'decide_pending_item',{'item_id':approval['id'],'decision':'approve_and_send'}))
+    assert sent.get('completed') is False
+    assert sent['final']['run']['pending_question']
+    assert not env.comms.sent

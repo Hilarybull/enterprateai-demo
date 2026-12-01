@@ -198,13 +198,24 @@ async def preview(user: dict, business_id: str, *, run_id: str | None = None, dr
     if not a:
         return {"found":False,"title":run.get("title"),"editable":False}
     p = (a or {}).get("payload") or {}
+    from app.modules.agent import business as bz
+    cost_lines=[]
+    kind=a.get("tool_id")
+    key,collection=("quote_id",bz.quotes_key(data)) if kind=="send_quotation" else ("invoice_id","invoices")
+    if kind in ("send_invoice","send_quotation"):
+        record=bz.find(bz.records(data,collection),p.get(key) or (run.get("state") or {}).get(key)) or {}
+        for line in record.get("line_items") or record.get("items") or []:
+            cost=next((line[k] for k in ("cost_of_sales","unit_cost","unit_cost_of_sales") if line.get(k) not in (None,"")),None)
+            cost_lines.append({"line_id":line.get("id"),"name":line.get("description") or line.get("name") or line.get("product_name"),
+                "unit_cost":cost,"quantity":line.get("qty",line.get("quantity")),
+                **{k:line[k] for k in ("vendor_id","supplier_link","supplier_due_date") if k in line}})
     # The quantity as either name holds it, and the VAT said, never added silently (QA F8, 30 Oct)
     lines = [{"name": str(i.get("name") or i.get("description") or "Item"), "quantity": i.get("quantity") if i.get("quantity") is not None else i.get("qty"),
               "unit_price": i.get("unit_price")}
              for i in p.get("items") or [] if isinstance(i, dict)]
     return {"found": True, "kind": (a or {}).get("tool_id"), "approval_id": (a or {}).get("id") or (a or {}).get("approval_id"),
             "title": (a or {}).get("title") or run.get("title"), "customer": p.get("customer_name"), "to_email": p.get("to_email"),
-            "lines": lines, "total": p.get("total") or p.get("amount") or p.get("total_amount"), "currency": p.get("currency"), "message": p.get("message") or p.get("body"),
+            "lines": lines, "delivery_costs":cost_lines, "run_id":run_id, "total": p.get("total") or p.get("amount") or p.get("total_amount"), "currency": p.get("currency"), "message": p.get("message") or p.get("body"),
             "due_date": p.get("due_date"), "valid_until": p.get("valid_until"), "notes": p.get("notes"), "editable": True,
             "vat_rate": p.get("vat_rate"), "vat_amount": p.get("vat_amount")}
 
@@ -236,10 +247,10 @@ async def revise(user: dict, business_id: str, instruction: str, *, run_id: str 
     if not before.get("found"):
         return {"ok": False, "message": "That draft isn't waiting any more."}
     if run_id:
-        prompt = json.dumps({"DRAFT": {k: before.get(k) for k in ("kind", "customer", "to_email", "lines", "total", "message", "due_date", "valid_until", "notes")},
+        prompt = json.dumps({"DRAFT": {k: before.get(k) for k in ("kind", "customer", "to_email", "lines", "delivery_costs", "total", "message", "due_date", "valid_until", "notes")},
                              "CHANGE": instruction[:1000]}, ensure_ascii=False, default=str)
         system = ("You change a business document waiting for approval, as the owner asked. Reply with JSON only: the fields to change, from "
-                  + ", ".join(_EDIT_FIELDS) + ". items is the whole list [{name, quantity, unit_price}]. Change only what they asked; never invent a figure.")
+                  + ", ".join(_EDIT_FIELDS) + ". items is the whole list [{name, quantity, unit_price, unit_cost?, supplier_link?, vendor_id?}]. Delivery costs and supplier choices are internal details, separate from the selling price. Preserve them unless the owner changes them. Use unit_cost=0 only for explicitly no direct cost; supplier_link=later or none only when stated. Change only what they asked; never invent a figure.")
         try:
             res = await llm.generate_text(system=system, prompt=prompt, feature="agent_conversation", max_tokens=600)
             m = re.search(r"\{.*\}", getattr(res, "text", "") or "", re.S)

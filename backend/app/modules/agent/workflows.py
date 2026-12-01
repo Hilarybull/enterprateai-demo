@@ -123,7 +123,7 @@ async def _ask_who_and_what(ctx, enquiry: dict, name: str = "", email: str = "")
         fields.append({"key": "customer_id", "label": "Customer", "type": "customer", "required": True, "new_label": "+ New customer",
                        "options": [{"value": c["id"], "label": c["name"], "email": c.get("email") or ""} for c in everyone]})
     fields += [{"key": "customer_name", "label": "Customer name", "type": "text", "required": True, "default": name, **only_new},
-               {"key": "customer_email", "label": "Customer email", "type": "email", "required": True, "default": email, **only_new}]
+               {"key": "customer_email", "label": "Customer email", "type": "email", "required": False, "hint": "Needed when sending; you can add it later.", "default": email, **only_new}]
     rest = await _rest_of_the_quotation(ctx, enquiry)
     asks_items = any(f["key"] == "items" for f in rest)
     return WaitForInput("Who is this quotation for, and what should it include?" if asks_items else "Who is this quotation for?", fields + rest)
@@ -134,7 +134,10 @@ async def e2q_customer(ctx):
     a = ctx.answers
     if a.get("customer_id") and a["customer_id"] != "new":
         c = (await ctx.call("read_customer", customer_id=a["customer_id"]))["customer"]
-        ctx.state["customer"] = {"id": c["id"], "name": c["name"], "email": c.get("email") or "", "new": False, "source": "customer_record"}
+        previous = ctx.state.get("customer") or {}
+        supplied_email = a.get("customer_email")
+        email = supplied_email if valid_email(supplied_email) else c.get("email") or (previous.get("email") if previous.get("id") == c["id"] else "")
+        ctx.state["customer"] = {"id": c["id"], "name": c["name"], "email": email or "", "new": False, "source": "customer_record"}
     elif (named := await _customer_in_request(ctx, enquiry)):
         ctx.state["customer"] = {"id": named["id"], "name": named["name"], "email": named.get("email") or "", "new": False, "source": "customer_record"}
     elif not ctx.state.get("customer") or a.get("customer_id") == "new" or a.get("customer_name") or a.get("customer_email"):
@@ -160,7 +163,7 @@ async def e2q_customer(ctx):
                 "I found these customer details in the enquiry. Please confirm who the quotation is for.",
                 [{"key": "customer_name", "label": "Customer name", "type": "text", "required": True, "default": name,
                   **({"hint": "Read from the enquiry text"} if from_text and name else {})},
-                 {"key": "customer_email", "label": "Customer email", "type": "email", "required": True, "default": email,
+                 {"key": "customer_email", "label": "Customer email", "type": "email", "required": False, "hint": "Needed when sending; you can add it later.", "default": email,
                   **({"hint": "Read from the enquiry text"} if from_text and email else {})},
                  # QA U3: the rest of the quotation in the same dialog, so the task asks each thing once, in one go.
                  *(await _rest_of_the_quotation(ctx, enquiry))])
@@ -197,10 +200,9 @@ async def e2q_customer(ctx):
     if not valid_email(customer.get("email")):
         if valid_email(a.get("customer_email")):
             customer["email"] = a["customer_email"].strip()
-        elif not a.get("email_later"):      # "I'll add it later": drafted now, the address is asked for when it is sent
-            return WaitForInput(f"I need an email address to send the quotation to {customer['name']}.", [
-                {"key": "customer_email", "label": "Customer email", "type": "email", "required": True},
-                *(await _rest_of_the_quotation(ctx, enquiry))])
+        else:
+            # Preparing a draft and dispatching it are separate actions.
+            a["email_later"] = True
     ctx.note(("New customer to be created: " if customer["new"] else "Matched existing customer: ") + customer["name"] + ".")
     return Next()
 

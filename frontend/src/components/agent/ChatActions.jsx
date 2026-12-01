@@ -5,7 +5,7 @@
 import { safeHtml } from "../../lib/safeHtml";
 import { useEffect, useState } from "react";
 import { apiRequest } from "../../api/client";
-import { agentErrorMessage, approveAction, approveWithoutSending, rejectAction } from "../../lib/agent";
+import { AGENT_CHANGED_EVENT, agentErrorMessage, approveAction, approveWithoutSending, rejectAction } from "../../lib/agent";
 import { markdownToHtml } from "../DocumentEditor";
 import { premiumFlow } from "../ResearchReview";
 import { toast } from "../../lib/toast";
@@ -100,6 +100,12 @@ export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, 
   };
   // A draft just made opens by itself, to read and decide in the chat (the owner, 28 Oct); one reopened from history waits to be asked
   useEffect(() => { if (given || item?.open) again(); }, [businessId,item?.draft_id,item?.run_id,item?.approval_id]);      // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!preview) return undefined;
+    const refresh = () => again();
+    window.addEventListener(AGENT_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(AGENT_CHANGED_EVENT, refresh);
+  }, [businessId, item?.draft_id, item?.run_id, Boolean(preview)]);
   if (!preview && item) {
     return (
       <div className={`${BOX} flex items-center justify-between gap-3 p-4`} data-card="preview">
@@ -110,12 +116,13 @@ export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, 
   }
   const p = preview || {};
   const money = (n) => { try { return new Intl.NumberFormat(undefined, { style: "currency", currency: p.currency || "GBP", currencyDisplay: "narrowSymbol", maximumFractionDigits: 0 }).format(Number(n) || 0); } catch { return String(n); } };
-  const draftId = item.draft_id || p.draft_id;
+  const draftId = p.draft_id || item.draft_id;
+  const approvalId = p.approval_id || item.approval_id;
+  const sendsDocument = /^send_/.test(p.kind || "") || Boolean(p.message || p.to_email);
   const decide = async (yes, keepOnly = false) => {
     setProblem("");
     setState(yes ? (keepOnly ? "keeping" : "approving") : "rejecting");
     try {
-      const approvalId = item.approval_id || p.approval_id;
       const result = approvalId ? await (yes ? (keepOnly ? approveWithoutSending(item.run_id, approvalId) : approveAction(item.run_id, approvalId)) : rejectAction(item.run_id, approvalId))
         : await apiRequest(`/businesses/${businessId}/agent-drafts/${draftId}/decide`, "POST", { decision: yes ? "accept" : "reject" });
       const waiting=Boolean(result?.run?.pending_question);
@@ -165,10 +172,10 @@ export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, 
         </div>
       ) : p.found !== false && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {(p.message || p.to_email) && (item.approval_id || p.approval_id) && (
+          {sendsDocument && approvalId && (
             <ActionButton type="button" className={BTN} disabled={Boolean(state) || opening} onClick={() => decide(true, true)} data-approve-only>{state === "keeping" ? "Working…" : "Approve"}</ActionButton>
           )}
-          <ActionButton type="button" className={PRIMARY} disabled={Boolean(state) || opening} onClick={() => decide(true)} data-approve>{state === "approving" ? "Working…" : p.message || p.to_email ? "Approve & send" : "Approve"}</ActionButton>
+          <ActionButton type="button" className={PRIMARY} disabled={Boolean(state) || opening} onClick={() => decide(true)} data-approve>{state === "approving" ? "Working…" : sendsDocument ? "Approve & send" : "Approve"}</ActionButton>
           {p.editable !== false && <ActionButton type="button" className={BTN} onClick={() => onEdit?.(item)}>Edit</ActionButton>}
           {p.edit_to && <ActionButton type="button" className={BTN} onClick={() => go(p.edit_to)}>Edit inputs</ActionButton>}
           <ActionButton type="button" className={BTN} disabled={Boolean(state) || opening} onClick={() => decide(false)}>{state === "rejecting" ? "Working…" : "Reject"}</ActionButton>
