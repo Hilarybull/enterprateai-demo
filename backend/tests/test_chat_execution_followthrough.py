@@ -3,6 +3,16 @@ from unittest.mock import AsyncMock
 from app.modules.agent import chat_agent, goal_router
 from test_agent import Env, OWNER, run
 
+
+def test_invoice_tool_drafts_without_asking_again_for_deferred_email():
+    env=Env()
+    result=run(chat_agent._document(env.orch,{'id':OWNER,'email':OWNER},'A',env.businesses['A']['data'],{
+        'customer_name':'New Loken Ltd','customer_email':'','items':[{'name':'House Agency','quantity':1,'unit_price':300,'unit_cost':0}],
+        'vat_rate':'0','price_agreed':True},quote=False))
+    task=result['final']['run']
+    assert task['status']=='awaiting_approval',task.get('pending_question')
+    assert not env.comms.sent
+
 def test_catalogue_id_and_supplied_price_remain_separate_from_customer():
     env=Env()
     answers,missing=chat_agent._answers(env.businesses['A']['data'],{'customer_name':'Campus Hall Association','items':[{'product_id':'p1','name':'','quantity':40,'unit_price':2500,'unit_cost':0}]},quote=False)
@@ -32,4 +42,3 @@ def test_marketplace_listing_reads_workspace_status(monkeypatch):
     result=run(chat_agent._use(env.orch,{'id':OWNER},'A',{},SimpleNamespace(),'marketplace_listings',{'mode':'my_listing','search':''}))
     assert result['is_published'] is True
     lookup.assert_awaited_once_with(user_id=OWNER,workspace_id='A')
-

@@ -7,11 +7,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.modules.agent import business as bz
+from app.modules.agent import PROCESS_STARTED
 
 WORKING_MINUTES = 10      # "Do all for me" still working: shown as in progress for at most this long
 SEARCH_MINUTES = 3      # the funding options search alone (New-User Test F4: 5 minutes, then a failure)
 GAVE_UP = "The search took too long, so I stopped waiting for it. Nothing is charged unless it finds something. Press Retry to run the same search again."
-STARTED = datetime.now(timezone.utc)      # a run marked before this server started was stopped by the restart
+STARTED = PROCESS_STARTED      # Stable even when this module is first loaded after research begins.
 INTERRUPTED = "The research stopped because the server restarted. Please try again."
 
 

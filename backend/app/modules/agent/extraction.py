@@ -33,7 +33,8 @@ def _f(key: str, kind: str, about: str, *examples: str, **extra) -> dict:
 
 _CUSTOMER = [_f("customer_name", "customer", "Who it is for: a customer's or company's name only, never the work or the price.",
                 "Delta Offices Ltd", "Smith and Sons"),
-             _f("customer_email", "email", "The customer's email address, only if written in the message.", "dana@novalabs.co.uk")]
+             _f("customer_email", "email", "The customer's email address, only if written in the message.", "dana@novalabs.co.uk"),
+             _f("email_later", "boolean", "True only when the owner explicitly says to skip or add the customer's email later. Never infer this from a missing email.", "I'll add their email later")]
 _ITEMS = _f("items", "items", "What is being sold: each line's name (the thing itself, without command words), quantity and unit price if said.",
             "3 x window clean at £40", "a website build for £1,200")
 _RECURRING = [_f("price_amount", "money", "A price that recurs: the amount per period only ('£450' in '£450 a month').", "£450 a month"),
@@ -122,7 +123,7 @@ _SYSTEM = (
     "- For a field of type customer, vendor, item, record, invoice or quote, give the id of the matching record when one "
     "matches; otherwise give the name as written.\n"
     "- money: a number (no symbol). date: the words as said (\"today\", \"next Friday\", \"1 November\"). period: one of "
-    + ", ".join(PERIODS) + ". number: a number. items: a list of {\"name\", \"quantity\", \"unit_price\"}, each with its own span. Include unit_cost only when the owner states their direct cost separately from selling price. Include vendor_id only for an explicitly named matching supplier; supplier_link is none or later only if the owner says so. Never assume missing costs are zero."
+    + ", ".join(PERIODS) + ". number: a number. items: a list of {\"name\", \"quantity\", \"unit_price\"}, each with its own span. For an explicitly stated selling price, also return unit_price_span: the exact words in the latest reply stating that price, including amounts written in words. Leave it null when using a previously supplied or catalogue price. Include unit_cost only when the owner states their direct cost separately from selling price. Include vendor_id only for an explicitly named matching supplier; supplier_link is none or later only if the owner says so. Never assume missing costs are zero."
 )
 
 
@@ -308,6 +309,8 @@ def check(capability: str, raw: dict, message: str, records: dict, today: date) 
             value = _date(value, span, today)
         elif kind == "number":
             value = _number(value)
+        elif kind == "boolean":
+            value = value if isinstance(value,bool) else None
         elif kind == "period":
             value = _period(value)
         elif kind == "duration":
@@ -354,6 +357,7 @@ def check(capability: str, raw: dict, message: str, records: dict, today: date) 
                 price = _money(line.get("unit_price"), "") if line.get("unit_price") not in (None, "") else None
                 lines.append({"product_id": product, "name": pname if product else name, "said": said_name, "quantity": int(qty) if float(qty).is_integer() else qty,
                               "unit_price": price if price is not None else "",
+                              **({"price_stated": True} if price is not None and str(line.get("unit_price_span") or "").strip() and said_in(line["unit_price_span"], message) else {}),
                               **({"unit_cost": _money(line["unit_cost"], "")} if line.get("unit_cost") not in (None, "") else {}),
                               **({"vendor_id": str(line["vendor_id"])} if any(str(v.get("id")) == str(line.get("vendor_id")) for v in records.get("vendors") or []) else {}),
                               **({"supplier_link": line["supplier_link"]} if line.get("supplier_link") in ("none", "later") else {})})

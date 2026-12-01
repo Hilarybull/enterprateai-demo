@@ -50,6 +50,7 @@ _SYSTEM = (
     "Never say research has started, is running or is done: research starts only with do_all, and its price is asked first. "
     "Never state a price or cost for the work yourself, in money or credits: set do_all and the app says its price. "
     "Never say you changed, updated or saved anything: the app saves the change and says so itself. "
+    "Interpret stated timeframes such as 'within six months' relative to TODAY and set receipt_date; do not ask for a timeframe they already supplied. "
     "Rules: change only what the owner clearly said in THIS message (target_amount as a number, currency as a 3-letter code, "
     "purpose, route_preference one of loan/grant/equity/unsure, receipt_date as YYYY-MM-DD, stage one of idea/pre_revenue/trading/"
     "growing, fixed_costs_monthly as a number a month, price as a number per sale); never guess a figure; ask for what is missing in plain words instead. When something changes, set check true. "
@@ -467,7 +468,7 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
     from app.modules.agent import draft_review
     from app.modules.readiness import rules as _rules
     waiting = await approvals_waiting(orch, business_id)
-    prompt = json.dumps({"CASE": _figures(case), "RECORDS": records_of(data), "DRAFTS": draft_review.view(_rules.FUNDING, (case or {}).get("data") or {}) if case else [],
+    prompt = json.dumps({"TODAY": now.date().isoformat(), "CASE": _figures(case), "RECORDS": records_of(data), "DRAFTS": draft_review.view(_rules.FUNDING, (case or {}).get("data") or {}) if case else [],
                          "WAITING": waiting, "TURNS": turns, "MESSAGE": str(text)[:2000]}, ensure_ascii=False, default=str)
     try:
         res = await asyncio.wait_for(paid_reply(orch, user, lambda: llm.generate_text(system=_SYSTEM, prompt=prompt, feature="agent_conversation", max_tokens=500)), MODEL_SECONDS)

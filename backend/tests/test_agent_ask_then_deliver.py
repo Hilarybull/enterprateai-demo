@@ -18,7 +18,7 @@ def _env(vat=0):
     env = Env()
     cat = env.businesses["A"]["data"]["catalogue"]
     cat["customers"].append({"id": "c6", "name": "QA Round Six Ltd", "email": "qa@six.test", "payment_terms": 30})
-    cat["products"].append({"id": "p4", "name": "Bookkeeping", "base_price": 300})
+    cat["products"].append({"id": "p4", "name": "Bookkeeping", "base_price": 300, "unit_cost": 0, "cost_known": True})
     env.store.policies["A"] = {"default_vat_rate": vat, "contract_route": "direct_invoice"}
     return env
 
@@ -86,7 +86,7 @@ def test_invoice_a_from_scratch_with_nothing_on_record_opens_the_new_form():
     assert list(f) == ["customer_name", "customer_email", "items", "discount", "due_date", "notes", "vat_rate", "save_vat_default"]      # one form, everything that is missing
     assert f["due_date"]["default"] == "2026-10-15" and not f["discount"].get("required")      # dates and terms come filled in from settings
     r = run(env.orch.provide_input(res["run"]["id"], OWNER, {
-        "customer_name": "Nova Labs", "customer_email": "dana@novalabs.test", "vat_rate": 0, "items": [{"name": "Consulting day", "quantity": 2, "unit_price": 450}]}))
+        "customer_name": "Nova Labs", "customer_email": "dana@novalabs.test", "vat_rate": 0, "items": [{"name": "Consulting day", "quantity": 2, "unit_price": 450, "unit_cost": 0}]}))
     assert r["status"] == "awaiting_approval"                              # finished without further prompts
     a = _one(env, r)
     assert a["tool_id"] == "send_invoice" and (a["payload"]["customer_name"], a["payload"]["to_email"], a["payload"]["total"]) == ("Nova Labs", "dana@novalabs.test", 900)
@@ -262,7 +262,7 @@ def test_add_a_customer_shows_what_it_understood_for_a_yes_then_saves():
     assert [c["email"] for c in env.businesses["A"]["data"]["catalogue"]["customers"] if c["name"] == "Nova Labs"] == ["accounts@novalabs.test"]
 
 
-def test_add_a_catalogue_item_and_then_invoice_for_it_with_no_questions():
+def test_add_a_catalogue_item_then_invoice_only_asks_its_unknown_delivery_cost():
     env = _env()
     asked = env.submit(text="add a new product: Payroll at £120")["run"]
     f = _fields(asked)
@@ -270,6 +270,8 @@ def test_add_a_catalogue_item_and_then_invoice_for_it_with_no_questions():
     done = run(env.orch.provide_input(asked["id"], OWNER, {"name": "Payroll", "price": 120}))
     assert done["status"] == "succeeded" and done["summary"] == "Saved: Payroll is in your catalogue at £120.00. Its cost isn't known yet, so its margin isn't shown."      # B4
     r = env.submit(text="invoice QA Round Six for 3 months payroll")["run"]
+    assert "unit_cost_0" in _fields(r)
+    r = run(env.orch.provide_input(r["id"], OWNER, {"unit_cost_0": 0}))
     assert r["status"] == "awaiting_approval" and _one(env, r)["payload"]["total"] == 360
 
 

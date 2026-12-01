@@ -12,11 +12,90 @@ import { useAuthStore } from "../store/auth";
 let calls;
 let replies;      // what the Agent says to each typed message, in order (the last one repeats)
 
+it('waits for the saved chat before accepting a follow-up after refresh',async()=>{
+  const original=globalThis.fetch;let finishListing;
+  const listing=new Promise(resolve=>{finishListing=resolve;});
+  globalThis.fetch=vi.fn(async(url,init)=>{
+    if(String(url).endsWith('/agent/chats')) return new Response(JSON.stringify(await listing),{status:200,headers:{'Content-Type':'application/json'}});
+    if(String(url).endsWith('/agent/chats/saved-chat')) return new Response(JSON.stringify({id:'saved-chat',messages:[{role:'user',content:'Invoice for Loken Ltd, £300'},{role:'assistant',content:'What are you charging for?'}]}),{status:200,headers:{'Content-Type':'application/json'}});
+    return original(url,init);
+  });
+  await open();
+  fireEvent.change(screen.getByPlaceholderText(/Ask EnterprateAI anything/),{target:{value:'Consulting'}});
+  expect(screen.getByRole('button',{name:'Send',exact:true}).disabled).toBe(true);
+  expect(screen.getByText('Restoring your conversation…')).toBeTruthy();
+  expect(sent(/\/agent\/requests$/)).toHaveLength(0);
+  await act(async()=>{finishListing({items:[{id:'saved-chat',at:'2026-12-01T08:00:00Z'}]});});
+  expect(await screen.findByText('Invoice for Loken Ltd, £300')).toBeTruthy();
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Send',exact:true}).disabled).toBe(false));
+  await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Send',exact:true}));});
+  expect(sent(/\/agent\/requests$/)[0].body.history.some(message=>message.content==='Invoice for Loken Ltd, £300')).toBe(true);
+});
+
+it('opens public tenders over the conversation without navigating away',async()=>{
+  replies=[{kind:'answer',conversational:true,message:'Here are your matches.',actions:[{label:'Open Public Tenders',to:'/marketplace?tab=tenders'}]}];
+  const original=globalThis.fetch;
+  globalThis.fetch=vi.fn(async(url,init)=>String(url).includes('/public-tenders') ? new Response(JSON.stringify({items:[],total:0,page_size:24}),{status:200,headers:{'Content-Type':'application/json'}}) : original(url,init));
+  function Where(){return <span data-testid='tender-chat-route'>{useLocation().pathname}</span>;}
+  await act(async()=>{render(<MemoryRouter initialEntries={['/agent']}><BusinessAssistant /><Where /></MemoryRouter>);});
+  await ask('Find tenders');
+  fireEvent.click(await screen.findByRole('button',{name:'Open Public Tenders',exact:true}));
+  expect(await screen.findByRole('dialog',{name:'Public tenders'})).toBeTruthy();
+  expect(await screen.findByText('No tenders match your filters',{}, {timeout:5000})).toBeTruthy();
+  expect(screen.getByTestId('tender-chat-route').textContent).toBe('/agent');
+  expect(screen.getByText('Here are your matches.')).toBeTruthy();
+});
+
+it('keeps the sending status and asks the missing email only once',async()=>{
+  replies=[{kind:'workflow',run:{id:'email-needed',status:'running',pending_question:{question:"What is the customer's email address? Nothing has been sent yet. What is the customer's email address?",fields:[{key:'customer_email',label:'Customer email',type:'email',required:true}]}}}];
+  await open();await ask('Approve my invoice');
+  const message=await screen.findByText("Nothing has been sent yet. What is the customer's email address?");
+  expect(message.textContent.match(/email address/g)).toHaveLength(1);
+});
+
+it('does not ask for an optional email that the AI marked as deferred',async()=>{
+  replies=[{kind:'needs_input',capability:'new_invoice',fields:[{key:'customer_name',label:'Customer name',type:'text',required:true,default:'Birch QA Ltd'},
+    {key:'customer_email',label:'Customer email',type:'email',required:false,default:'',said:true,deferred:true}]},
+    {kind:'answer',conversational:true,message:'Invoice ready for review.'}];
+  await open();await ask("Create it, I'll add their email later");
+  expect(await screen.findByText('Invoice ready for review.')).toBeTruthy();
+  expect(screen.queryByText(/What is the customer's email address/)).toBeNull();
+});
+
+it.each([
+  {done:"That's all",text:'It is House Agency',price:300,stated:false},
+  {done:'That’s all, create it',text:'It is House Agency',price:300,stated:false},
+  {done:"That's all",text:'House Agency should be four hundred instead',price:400,stated:true},
+])("uses AI item details and finishes with $done ($text)",async({done,text,price,stated})=>{
+  replies=[{kind:'workflow',run:{id:'ai-read-run',status:'running',pending_question:{question:'What should this invoice include?',fields:[{key:'items',label:'Items',type:'line_items',required:true,suggested:[{name:'',quantity:1,unit_price:300}],catalogue:[{id:'house',name:'House Agency',unit_price:200}]}]}}}];
+  const original=globalThis.fetch;
+  globalThis.fetch=vi.fn(async(url,init={})=>{
+    if(String(url).endsWith('/workflow-runs/ai-read-run/read')) {
+      calls.push({path:String(url),method:init.method,body:JSON.parse(init.body)});
+      return new Response(JSON.stringify({by:'model',values:{items:[{product_id:'house',name:'House Agency',quantity:1,unit_price:stated ? price : 200,price_stated:stated}]}}),{status:200,headers:{'Content-Type':'application/json'}});
+    }
+    if(String(url).endsWith('/workflow-runs/ai-read-run/input')) {
+      calls.push({path:String(url),method:init.method,body:JSON.parse(init.body)});
+      return new Response(JSON.stringify({run:{id:'ai-read-run',status:'succeeded',summary:'Invoice draft prepared with the requested amount.'}}),{status:200,headers:{'Content-Type':'application/json'}});
+    }
+    return original(url,init);
+  });
+  await open();await ask('Create an invoice for Loken Ltd for 300');
+  expect(await screen.findByText('What are you charging for? I already have the amount.')).toBeTruthy();
+  await ask(text);
+  expect(await screen.findByText(new RegExp(`Added:.*${price}`))).toBeTruthy();
+  const read=sent(/\/workflow-runs\/ai-read-run\/read$/)[0];
+  expect(read.body).toMatchObject({text,field:'items',answers:{items:[{unit_price:300}]}});
+  await ask(done);
+  expect(await screen.findByText('Invoice draft prepared with the requested amount.')).toBeTruthy();
+  expect(sent(/\/workflow-runs\/ai-read-run\/input$/)[0].body.answers.items[0]).toMatchObject({name:'House Agency',unit_price:price});
+});
+
 it("keeps the customer and amount while asking only for the sale description",async()=>{
   replies=[{kind:'needs_input',capability:'new_invoice',message:'What should this invoice include?',fields:[
     {key:'customer_name',label:'Customer name',type:'text',required:true,default:'Loken Ltd'},
     {key:'customer_email',label:'Customer email',type:'email',required:false},
-    {key:'items',label:'Items',type:'line_items',required:true,suggested:[{name:'',quantity:1,unit_price:300}],catalogue:[]}
+    {key:'items',label:'Items',type:'line_items',required:true,suggested:[{name:'',quantity:1,unit_price:300}],catalogue:[{id:'house',name:'House Agency',unit_price:200}]}
   ]},{kind:'answer',conversational:true,message:'Your invoice draft is ready for review.'}];
   await open(); await ask('craete sn invoice for loken ltd for 300');
   await ask('abc@example.test');
@@ -58,7 +137,7 @@ beforeEach(() => {
     return new Response(JSON.stringify(out), { status: 200, headers: { "Content-Type": "application/json" } });
   });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it("keeps the reply score and loads next steps directly without another AI turn", async () => {
   replies = [{ kind: "answer", conversational: true, message: "Your score is now 46/100.", cards: [
@@ -93,9 +172,14 @@ it("offers concrete services for eligibility gaps when the agent omitted actions
 async function open() {
   // The Agent Centre's chat: always open there (the owner, 27 Oct)
   await act(async () => { render(<BusinessAssistant />); });
+  if (vi.isFakeTimers()) await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
 async function ask(text) {
   fireEvent.change(screen.getByPlaceholderText(/Ask EnterprateAI anything/), { target: { value: text } });
+  if (vi.isFakeTimers()) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('button',{name:'Send',exact:true}).disabled).toBe(false);
+  } else await waitFor(()=>expect(screen.getByRole('button',{name:'Send',exact:true}).disabled).toBe(false));
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send" })); });
 }
 const sent = (pattern) => calls.filter((c) => c.method === "POST" && pattern.test(c.path));

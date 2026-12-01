@@ -416,14 +416,14 @@ export function QuestionForm({ question, fields, onSubmit, submitting, submitLab
   );
 }
 
-export function Modal({ title, onClose, children, compact = false, fullPage = null, wide = false, footer = null }) {
+export function Modal({ title, onClose, children, compact = false, fullPage = null, wide = false, footer = null, subtitle = "Set how your Agent works with your business." }) {
   const [leaving, close] = useExit(onClose);      // closing by the cross or the backdrop plays the way in, backwards
   if (wide) {
     return createPortal(
       <div className={`m-backdrop fixed inset-0 z-[1000] flex items-center justify-center bg-slate-950/40 p-2 sm:p-6 ${leaving ? "m-leaving" : ""}`} onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
         <div role="dialog" aria-modal="true" aria-label={title} data-sheet data-wide-dialog className="flex h-[calc(100dvh-1rem)] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:h-[calc(100dvh-3rem)] dark:border-slate-800 dark:bg-slate-900">
           <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-4 py-4 sm:px-8 sm:py-5 dark:border-slate-800">
-            <div><h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">{title}</h2><p className="mt-1 text-sm text-slate-500">Set how your Agent works with your business.</p></div>
+            <div><h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">{title}</h2>{subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}</div>
             <button type="button" onClick={close} aria-label="Close" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"><Icon name="x" /></button>
           </header>
           <div data-settings-scroll className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-8">{children}</div>

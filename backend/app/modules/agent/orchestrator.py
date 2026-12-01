@@ -2934,6 +2934,9 @@ def extraction_defaults(fields: list[dict], understood: dict, answers: dict) -> 
     Edit). A value it wasn't sure of is filled in to confirm. Nothing is read here from the text itself."""
     out = []
     for f in fields:
+        if f.get("key") == "customer_email" and not f.get("required") and (understood.get("email_later") or {}).get("value") is True:
+            out.append({**f,"default":"","said":True,"deferred":True})
+            continue
         got = understood.get(f.get("key"))
         if not got:
             out.append(f)

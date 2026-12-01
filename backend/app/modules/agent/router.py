@@ -927,6 +927,8 @@ async def _validate_idea(user: dict, body, known: dict) -> dict | None:
     from the idea's answers and the records, its draft waiting in Validation history. None when there is no idea to validate
     yet (the conversation asks for it)."""
     answers = dict(((known.get("quick_check_answers") or {}).get("test_idea") or {}).get("answers") or {})
+    if answers.get("where") and not answers.get("location"):
+        answers["location"] = answers["where"]
     idea = str(answers.get("description") or "").strip()
     if not idea:
         return None
@@ -1776,6 +1778,8 @@ async def answer_run(run_id: str, body: RunInputIn, user=Depends(get_current_use
 
 class ReadIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+    answers: dict = Field(default_factory=dict)
+    field: str | None = None
 
 
 @router.post("/workflow-runs/{run_id}/read")
@@ -1796,14 +1800,19 @@ async def read_answer(run_id: str, body: ReadIn, user=Depends(get_current_user))
     try:
         data = await orch.rt.business.load(run["business_id"]) or {}
         today = _bz.local_now(data, orch.rt.clock()).date()
-        read = await asyncio.wait_for(extraction.understand(orch.rt.classifier, run.get("workflow_key") or "", body.text, data, today, user["id"]), timeout=20)
+        allowed={f["key"] for f in fields}
+        context={k:v for k,v in {**((run.get("state") or {}).get("answers") or {}),**body.answers}.items() if k in allowed}
+        history=[{"role":"assistant","content":f"Current task: {run.get('title') or run.get('workflow_key')}. Asked field: {body.field if body.field in allowed else ''}. Only interpret the latest reply; keep already stated amounts unless explicitly corrected."}]
+        history += [{"role":"user","content":f"Already supplied {k}: {json.dumps(v,ensure_ascii=False,default=str)}"} for k,v in context.items() if v not in (None,"",[])]
+        read = await asyncio.wait_for(extraction.understand(orch.rt.classifier, run.get("workflow_key") or "", body.text, data, today, user["id"],history=history), timeout=20)
     except Exception:      # noqa: BLE001 - the answer still counts for the question asked
-        return {"values": {}}
+        return {"values": {},"by":"unavailable"}
     if read.get("by") != "model":
-        return {"values": {}}
+        return {"values": {},"by":"unavailable"}
     filled = extraction_defaults(fields, read.get("fields") or {}, {})
-    before = {f["key"]: f.get("default") for f in fields}
-    return {"values": {f["key"]: f.get("default") for f in filled if f.get("default") not in (None, "", []) and f.get("default") != before.get(f["key"])}}
+    values={f["key"]: f.get("suggested") if f.get("type")=="line_items" else f.get("default") for f in filled
+            if f["key"] in (read.get("fields") or {})}
+    return {"values":{k:v for k,v in values.items() if v not in (None,"",[])},"by":"model"}
 
 
 class CustomerEmailIn(BaseModel):

@@ -174,7 +174,17 @@ async def preview(user: dict, business_id: str, *, run_id: str | None = None, dr
                 text += f"**Score: {entry['score']}/100**\n\n"
             if entry.get("verdict"):
                 text += str(entry["verdict"]) + "\n\n"
-            text += readable(entry.get("result") or {})
+            result = entry.get("result") or {}
+            # The review contains findings and decisions, not the engine's scoring trace.
+            for key, label in (("gaps", "Information still needed"), ("risk_flags", "Risks"), ("risks", "Risks"), ("experiments", "Suggested tests"), ("next_steps", "Next steps")):
+                values = result.get(key)
+                if not values:
+                    continue
+                text += f"## {label}\n\n"
+                for value in values if isinstance(values,list) else [values]:
+                    if isinstance(value,dict):
+                        value = {k:v for k,v in value.items() if k in ("name","note","description","action","hypothesis","method","metric","duration","target_customer","pass_threshold","budget")}
+                    text += "- " + readable(value) + "\n\n"
             edit_to = f"/validation?history_id={entry['id']}&history_type=v4_validation"
             return {"found":True,"kind":"idea_validation","draft_id":d["id"],"title":title,"text":text[:12000],
                     "to":f"{edit_to}&view=results","editable":False,"edit_to":edit_to}

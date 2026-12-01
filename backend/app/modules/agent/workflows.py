@@ -1602,7 +1602,8 @@ async def idea_validation_step(ctx):
     if ask:
         return ask
     depth = ctx.params.get("depth") or "basic"
-    idea = {**idea, "known": {} if separate else known_for_validation(data, ctx.answers), "depth": depth}
+    own_figures = {key: _num_or_none(ctx.answers.get(key)) for key, _ in ECONOMICS if _num_or_none(ctx.answers.get(key)) is not None}
+    idea = {**idea, "known": own_figures if separate else {**known_for_validation(data, ctx.answers), **own_figures}, "depth": depth}
     if economics_gaps(idea, ctx.answers):
         # What the records don't give, estimated for this idea and place, said as estimates and changeable on Idea
         # Validation (the owner, 25 Oct: "agent is supposed to fill and smart populate these"), never left as "still needed"

@@ -88,9 +88,12 @@ it("keeps the outlook as a table with the current month before forecast months",
   expect(rows[1].textContent).toContain("Dec 2026");
   expect(table.closest("details")).toBeNull();
   expect(table.compareDocumentPosition(container.querySelector("[data-analysis-details]")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(table.compareDocumentPosition(container.querySelector("[data-cash-ratios]")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(container.querySelector("[data-cash-ratios]")).toBeNull();
+  expect(screen.queryByText("What this means for you")).toBeNull();
+  expect(screen.queryByText("Read the full explanation")).toBeNull();
+  expect(screen.queryByText("Is your profit turning into cash?")).toBeNull();
   expect(rows[0].lastElementChild.textContent).not.toContain("Actual to date");
-  for (const selector of ["[data-analysis-details]", "[data-summary-details]", "[data-cash-ratios]", "[data-current-month]"]) {
+  for (const selector of ["[data-analysis-details]", "[data-summary-details]", "[data-current-month]"]) {
     expect(container.querySelector(selector)?.tagName).toBe("DETAILS");
     expect(container.querySelector(selector)?.hasAttribute("open")).toBe(false);
   }

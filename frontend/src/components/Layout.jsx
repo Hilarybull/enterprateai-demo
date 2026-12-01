@@ -1188,7 +1188,7 @@ export default function Layout() {
                 <span>You're viewing <strong>{memberWorkspaceName || "a shared workspace"}</strong> as a guest. Only your granted modules are accessible.</span>
               </div>
             )}
-            <div className="relative flex items-center justify-between gap-3 px-4 py-3 md:px-6">
+            <div className="relative flex items-center justify-between gap-1.5 px-4 py-3 sm:gap-3 md:px-6">
               <div className="flex items-center gap-2 lg:hidden">
                 <button
                   className="rounded-xl p-2 text-slate-700 hover:bg-slate-100"
@@ -1202,7 +1202,7 @@ export default function Layout() {
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <button
                   type="button"
-                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50 sm:hidden dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50 sm:hidden dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
                   aria-label="Search modules"
                   onClick={() => setMobileSearchOpen(true)}
                 >
@@ -1259,15 +1259,17 @@ export default function Layout() {
               <div className="relative shrink-0" ref={feedbackRef}>
                 <button
                   type="button"
+                  aria-label="Feedback"
                   onClick={() => {
                     setFeedbackOpen((v) => !v);
                     setHelpOpen(false);
                     setFeedbackSent(false);
                     setFeedbackError(null);
                   }}
-                  className="relative flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-medium text-slate-600 shadow-sm hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-[12px] font-medium text-slate-600 shadow-sm hover:bg-slate-50 sm:w-auto sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
-                  Feedback
+                  <svg className="h-4 w-4 sm:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 4h16v12H9l-5 4V4Z"/><path d="M8 8h8M8 12h5"/></svg>
+                  <span className="hidden sm:inline">Feedback</span>
                 </button>
                 {feedbackOpen && (
                   <div className="absolute right-0 top-11 z-30 w-80 max-w-[calc(100vw-1rem)] rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">

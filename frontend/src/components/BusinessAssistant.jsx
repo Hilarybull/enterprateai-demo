@@ -1,7 +1,7 @@
 import { useAuthStore } from "../store/auth";
 import ChatMessageInput from "./ChatMessageInput";
 import { firstNameOf, getGreeting } from "../lib/greeting";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { useWorkspaceStore } from "../store/workspace";
@@ -16,7 +16,7 @@ import FundingOptions from "./agent/FundingOptions";
 import { pendingAgentReply, resumeAgentReply, stopAgentReply } from "../lib/agent";
 import { PostponeChoice, PreviewCard, SLOW, ScenarioCard, SegmentsCard, chatActions, said as sayDone } from "./agent/ChatActions";
 import { askFor, questionDefault, questionIsEmpty, questionNormalize, questionSummary, shows, useTaskFlow } from "./agent/TaskFlow";
-import { checkLines, linesFromText } from "./agent/AgentBits";
+import { checkLines, linesFromText, Modal } from "./agent/AgentBits";
 import FirstValueCard, { fetchFirstValue, rememberFirstValue } from "./FirstValueCard";
 import { resultHome } from "../lib/resultHome";
 import ChatDownload from "./agent/ChatDownload";
@@ -27,6 +27,7 @@ import "./agent/AgentChat.css";
 
 // The mockup's four (the owner, 27 Oct): each goes to its own page's conversation, or is answered here
 const STARTER_PROMPTS = ["I need funding", "Validate a new idea", "Am I ready to launch?", "Draft a quotation"];
+const PublicTenders = lazy(() => import("./marketplace/PublicTenders"));
 // A draft handed to the chat for review ({runId, title, message}): kept in this tab until the chat shows it
 export const CHAT_REVIEW = "ea:chat:review";
 export function reviewInChat(detail) {
@@ -166,7 +167,12 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   // Closed on every load (the owner's test, 27 Oct: on a phone it covered the screen each time): opened by the button or a
   // message sent to it, and it stays open from page to page while the app is open
   const navigate = useInRouterContext() ? useNavigate() : (to) => window.location.assign(to);      // eslint-disable-line react-hooks/rules-of-hooks
+  const [tenderPanel,setTenderPanel] = useState(null);
   const go = (to) => {
+    if (String(to || "").startsWith("/marketplace?") && /[?&](?:tab=tenders|tender=)/.test(to)) {
+      const params = new URLSearchParams(String(to).split("?")[1]);
+      setTenderPanel({id:params.get("tender") || ""}); return;
+    }
     const check=String(to || "").match(/^\/check\/(pricing|customers|risks|funding|launch|idea)(?:[/?#]|$)/);
     const words={pricing:"Help me price my product or service",customers:"Help me win more customers",risks:"Review my business risks",funding:"Help me get funding",launch:"Help me prepare my launch",idea:"Validate my business idea"};
     if(check) {void send(words[check[1]]);return;}
@@ -195,8 +201,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     const leave = (event) => {
       if (!event.detail?.to) return;
       event.detail.handled = true;
-      noteCameFrom(chatId, event.detail.to);
-      navigate(event.detail.to);
+      go(event.detail.to);
     };
     window.addEventListener("ea:chat-navigate", leave);
     return () => window.removeEventListener("ea:chat-navigate", leave);
@@ -328,6 +333,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   const LATER = /^(skip|later|add it later|i(?:'ll| will| can) (?:add|provide|send|enter|give)(?: it| the email| the address)? later(?: for now)?|i'?ll add it later|not now|none|no|nope|n\/a|na|don'?t know|dont have it|i don'?t have it|no email|leave it|leave it blank)\.?$/i;
   const known = (f) => {
     if (f.confirm) return false;
+    if (f.type === "email" && !f.required && f.deferred) return true;
     if (f.type === "checkbox") return true;      // its default stands
     if (f.type === "line_items") return !checkLines(f, f.default || []).error && (f.default || []).length > 0;
     return !questionIsEmpty(f, f.default);
@@ -381,7 +387,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     // The task's own question ("What should this invoice include?") stands in only for the field it is about. Asking for
     // something else first (the new customer's email), its question is asked, never hidden behind it (the owner, 11 Nov).
     const fits = (f.type === "line_items" && /\binclude\b/i.test(a.lead)) || ((f.type === "customer" || f.key === "customer_name") && /\bwho\b/i.test(a.lead));
-    const lead = !first || !a.lead || a.lead === askFor(f) ? "" : fits ? a.lead : a.lead.replace(/[^.!?]*\?\s*$/, "").trim();
+    const lead = !first || !a.lead || a.lead === askFor(f) ? "" : fits ? a.lead : a.lead.replace(/[^.!?]*\?\s*/g, "").trim();
     const head = lead ? `${lead} ` : "";
     const ask = fits && head.trim().endsWith("?") && !f.confirm ? "" : f.confirm ? `Is this right? ${f.label}: ${taskSummary(a, f, a.values[f.key]) || a.values[f.key]}`
       : `${askFor(f)}${!f.required && f.hint ? ` ${f.hint}` : ""}`;
@@ -414,6 +420,38 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         eur: "EUR", euro: "EUR", euros: "EUR", ngn: "NGN", naira: "NGN" }[w] || a.currency;
     }
     if (/^(discard|cancel|stop)( it| this| the request)?$/i.test(t)) { taskAsk.current = null; a.discard?.(); say("Discarded. Nothing was created or sent."); return; }
+    const finishedItems=/^(?:that'?s all|that is all|all done|done|nothing (?:more|else)|no more|no(?:,? thanks)?|finish|go ahead|create (?:it|the invoice|the quote))(?:[,;.!\s]+(?:please|thanks|thank you|create it|go ahead|finish|prepare it))*[,;.!\s]*$/i.test(t.replace(/[’‘]/g,"'"));
+    const barePrice=/^(?:[£$€₦]\s*)?\d[\d,.]*\s*(?:each|per unit)?[.!\s]*$/i.test(t);
+    if(a.runId && f.type==="line_items" && !finishedItems && !barePrice) {
+      setLoading(true);
+      apiRequest(`/workflow-runs/${a.runId}/read`,"POST",{text:t,answers:a.values,field:f.key}).then(result=>{
+        if(taskAsk.current!==a) return;
+        if(result?.by==="unavailable") {
+          say("I couldn't read that reply with the AI service just now. Your previous answers are kept. Please try again."); return;
+        }
+        const lines=result?.values?.[f.key];
+        if(!Array.isArray(lines) || !lines.length) {
+          say("I haven't changed the invoice items. Please tell me what you're charging for, or say that’s all if the list is complete."); return;
+        }
+        const held=a.values[f.key] || [];
+        const explicit=linesFromText(t,[]);
+        const merged=lines.map((line,index)=>{
+          const previous=held.find(row=>line.product_id && row.product_id===line.product_id || line.name && row.name?.toLowerCase()===line.name.toLowerCase()) || (held.length===1 && !held[0].product_id && !held[0].name ? held[0] : null);
+          const stated=line.price_stated ? line.unit_price : explicit[index]?.unit_price;
+          return {...line,unit_price:Number(stated)>0 ? stated : Number(previous?.unit_price)>0 ? previous.unit_price : line.unit_price};
+        });
+        const earlier=held.filter(row=>(row.product_id || row.name) && Number(row.unit_price)>0 && !merged.some(line=>line.product_id && line.product_id===row.product_id || line.name && line.name.toLowerCase()===row.name?.toLowerCase()));
+        a.values[f.key]=[...earlier,...merged];
+        Object.entries(result.values || {}).forEach(([key,value])=>{
+          const field=a.fields.find(item=>item.key===key);
+          if(key!==f.key && field && !before.has(key) && !questionIsEmpty(field,value)) {a.values[key]=value;a.filled.add(key);}
+        });
+        const checked=checkLines(f,a.values[f.key]);
+        if(checked.error) {askTaskNext();return;}
+        say(`Added: ${taskSummary(a,f,merged)}. Anything else?`,chipsFor(f,a.values));
+      }).catch(()=>say("I couldn't read that reply just now. Your previous answers are kept. Please try again.")).finally(()=>setLoading(false));
+      return;
+    }
     // name and items from one answer: "Food quotation @$500 for Luke" is Luke; "mark, 2 fishes @ $300 each" is Mark (31 Oct)
     const named = (() => {
       const m = /^(.*?\d.*?)\s+for\s+([A-Za-z][\w'.-]*(?:\s+[A-Za-z][\w'.-]*){0,2})\s*\.?$/i.exec(t);
@@ -449,21 +487,22 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       if (Number.isNaN(d.getTime())) { say("Which date? For example 30/11/2026, or pick one.", chipsFor(f, a.values)); return; }
       value = d.toISOString().slice(0, 10);
     } else if (f.type === "line_items") {
+      if (finishedItems) {
+        const checked = checkLines(f, a.values[f.key] || []);
+        if (checked.error) { say(checked.error, chipsFor(f, a.values)); return; }
+        a.filled.add(f.key);
+        a.at += 1; askTaskNext(); return;
+      }
       const undescribed=(a.values[f.key] || []).find(r=>!r.product_id && !String(r.name || "").trim() && Number(r.unit_price)>0);
       if(undescribed) {
         const description=t.replace(/^(?:it(?:'s| is)|for)\s+/i,"").trim();
         const described=linesFromText(description,f.catalogue || [])[0];
         undescribed.name=described?.name || description;
-        if(Number(described?.unit_price)>0) undescribed.unit_price=described.unit_price;
+        const explicit=linesFromText(description,[])[0];
+        if(Number(explicit?.unit_price)>0) undescribed.unit_price=explicit.unit_price;
         if(described?.product_id) undescribed.product_id=described.product_id;
         undescribed.label=undescribed.name;
         a.filled.add(f.key); a.at+=1; askTaskNext(); return;
-      }
-      if (/^(?:that'?s all|that is all|all done|done|nothing (?:more|else)|no more|no(?:,? thanks)?|finish|go ahead|create (?:it|the invoice|the quote))(?:[,;.!\s]+(?:please|thanks|thank you|create it|go ahead|finish|prepare it))*[,;.!\s]*$/i.test(t.replace(/[’‘]/g,"'"))) {
-        const checked = checkLines(f, a.values[f.key] || []);
-        if (checked.error) { say(checked.error, chipsFor(f, a.values)); return; }
-        a.filled.add(f.key);
-        a.at += 1; askTaskNext(); return;
       }
       const waiting = (a.values[f.key] || []).find((r) => !(Number(r.unit_price) > 0));
       const amount = /^\s*(?:(?:it(?:'s| is)|the price is|price(?: is)?|at)\s*)?(?:(?:[£$€₦]|NGN|GBP|USD|EUR)\s*)?(\d[\d,]*(?:\.\d+)?)\s*(k)?\s*(?:naira|pounds?|dollars?|euros?)?\s*(?:each|ea|per\s+\w+)?[.!\s]*$/i.exec(t.replace(/[’‘]/g,"'"));
@@ -499,7 +538,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       a.at += 1;
       const at = a.at;
       setLoading(true);
-      apiRequest(`/workflow-runs/${a.runId}/read`, "POST", { text: t }).then((r) => {
+      apiRequest(`/workflow-runs/${a.runId}/read`, "POST", { text: t, answers: a.values, field: f.key }).then((r) => {
         Object.entries(r?.values || {}).forEach(([k, v]) => {
           const g = a.fields.find((x) => x.key === k);
           if (!g || before.has(k) || questionIsEmpty(g, v)) return;
@@ -634,7 +673,8 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     });
   }
 
-  const sendDisabled = !String(input || "").trim() || loading;
+  const restoring = Boolean(bizId) && restoredFor !== bizId;
+  const sendDisabled = !String(input || "").trim() || loading || restoring;
   const resumedReply = useRef(null);
   async function pickUpReply(businessId, savedJob = null) {
     const owner = useAuthStore.getState().email;
@@ -1027,7 +1067,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     if (c.type === "score_change") return <div key={key} data-readiness-card="score-change" className="w-fit rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">Readiness score: {c.before}/100 → {c.after}/100</div>;
     if (c.type === "risk" && risk) return <RiskCard key={key} risk={risk} onScenario={runScenario} onSegments={() => push(mine("Find new customer segments"), { role: "assistant", at: new Date().toISOString(), content: "I can research new customer segments for you.", cards: [{ type: "segments" }] })} />;
     if (c.type === "scenario") return <ScenarioCard key={key} card={c} />;
-    if (c.type === "preview") return <PreviewCard key={key} businessId={bizId} item={c.item} preview={c.preview} go={go} onEdit={startEdit} onDone={(m,result) => { push({role:"assistant",at:new Date().toISOString(),content:m}); if(result?.run?.pending_question)void flow.follow(result.run); loadWaiting(); }}
+    if (c.type === "preview") return <PreviewCard key={key} businessId={bizId} item={c.item} preview={c.preview} go={go} onEdit={startEdit} onDone={(m,result) => { if(result?.run?.pending_question)void flow.follow(result.run); else push({role:"assistant",at:new Date().toISOString(),content:m}); loadWaiting(); }}
       onConvert={(name) => send(`Convert the accepted quotation ${name || ""} to an invoice`.replace(/\s+/g, " ").trim())} />;
     if (c.type === "segments") return <SegmentsCard key={key} businessId={bizId} onDone={(m) => push({ role: "assistant", at: new Date().toISOString(), content: m })} onChanges={() => { setInput("For the customer segments, please change "); }} />;
     if (c.type === "work" && work.length) return <WorkCard key={key} work={work} go={go} />;
@@ -1041,15 +1081,20 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     blocked:loading || working, starters:STARTER_PROMPTS.map(q => ({label:q,prompt:q}))});
   return (
     <section aria-label="Agent chat" data-agent-chat className="flex h-full min-h-0 min-w-0 flex-col rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      {tenderPanel && <Modal wide title="Public tenders" subtitle="Your place in the conversation is saved." onClose={()=>setTenderPanel(null)}>
+        <Suspense fallback={<p role="status" className="animate-pulse py-6 text-sm text-slate-500">Opening public tenders…</p>}>
+          <PublicTenders key={tenderPanel.id} embedded initialTenderId={tenderPanel.id} />
+        </Suspense>
+      </Modal>}
       {/* Earlier conversations and a fresh one, at the top right of the chat (the owner, 27 Oct: out of the suggestions row) */}
       <div className="flex shrink-0 items-center justify-end gap-1 border-b border-slate-100 px-3 py-1.5 dark:border-slate-800" data-chat-header>
         <span className="mr-auto flex min-w-0 items-center gap-2 px-1 text-sm font-semibold text-slate-700 dark:text-slate-200"><span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-brand-500" />Your conversation</span>
         {actions}
-        <button type="button" onClick={openHistory} aria-pressed={Boolean(history)} data-chat-history-button aria-label="History" title="Earlier conversations"
+        <button type="button" disabled={restoring} onClick={openHistory} aria-pressed={Boolean(history)} data-chat-history-button aria-label="History" title="Earlier conversations"
           className="rounded-lg p-2 text-slate-400 hover:bg-slate-50 hover:text-slate-700 dark:hover:bg-slate-800">
           <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2" /></svg>
         </button>
-        <button type="button" onClick={resetConversation} aria-label="New conversation" title="New conversation" className="rounded-lg p-2 text-slate-400 hover:bg-slate-50 hover:text-slate-700 dark:hover:bg-slate-800">
+        <button type="button" disabled={restoring} onClick={resetConversation} aria-label="New conversation" title="New conversation" className="rounded-lg p-2 text-slate-400 hover:bg-slate-50 hover:text-slate-700 disabled:opacity-40 dark:hover:bg-slate-800">
           <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 5v14M5 12h14" /></svg>
         </button>
       </div>
@@ -1136,14 +1181,15 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         {flow.element}
       </div>
       <div data-chat-composer className="shrink-0 border-t border-slate-100 px-3 pb-3 pt-3 dark:border-slate-800 sm:px-5">
-        {!history && !loading && chips.length > 0 && <div className="flex items-center gap-2 pb-2.5">
+        {!history && !loading && !restoring && chips.length > 0 && <div className="flex items-center gap-2 pb-2.5">
             <div role="group" aria-label="Suggested actions" className="flex min-w-0 flex-1 flex-wrap gap-2" data-chat-chips data-quick-actions={last?.quick || undefined}>
               {(last?.answersQuestion ? chips : doesItFirst(chips)).map((p) => <button key={p.label} type="button" onClick={() => void send(p.prompt)}
                 data-does-it={DOES_IT.test(p.label) || undefined}
                 className="max-w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-[13px] leading-snug text-slate-700 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">{p.label}</button>)}
             </div>
         </div>}
-        <form className="flex items-center gap-2 rounded-2xl border border-slate-200 py-2 pl-4 pr-2 dark:border-slate-700" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+        {restoring && <p role="status" className="mb-2 animate-pulse text-xs text-slate-500">Restoring your conversation…</p>}
+        <form className="flex items-center gap-2 rounded-2xl border border-slate-200 py-2 pl-4 pr-2 dark:border-slate-700" onSubmit={(e) => { e.preventDefault(); if (!sendDisabled) void send(); }}>
           <ChatAttachments businessId={bizId} disabled={loading || working} onPick={attachFile}
             onSaved={doc => void send(`Use my saved document “${doc.name || "Untitled file"}” in this conversation. Read its contents first.`)} />
           <label className="sr-only" htmlFor="agent-chat-input">Message</label>

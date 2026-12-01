@@ -15,10 +15,6 @@ MONDAY_7 = datetime(2026, 11, 9, 7, 5, tzinfo=timezone.utc)      # GMT in Novemb
 
 @pytest.fixture()
 def world(monkeypatch):
-    from app.shared.email import catalog
-    async def enabled(_kind):
-        return {"enabled": True}
-    monkeypatch.setattr(catalog, "setting", enabled)
     env = Env()
     s = svc_of(env)
     run(s.set_visibility(ADMIN, "public"))
@@ -212,19 +208,3 @@ def test_suggestions_are_only_listed_businesses_closest_first_and_show_nothing_p
     assert run(s.suggest_names("n")) == []
     run(s.set_visibility(ADMIN, "admin_only"))
     assert run(s.suggest_names("Northwind")) == []
-
-
-@pytest.mark.parametrize("setting", [None, {}, {"enabled": False}])
-def test_monday_reminders_pause_without_explicit_enable(world, monkeypatch, setting):
-    from app.shared.email import catalog
-    env, service = world
-    at(service, MONDAY_7 - timedelta(days=7))
-    index(env)
-    service.sent.clear()
-    async def configured(kind):
-        assert kind == "claim_weekly_reminder"
-        return setting
-    monkeypatch.setattr(catalog, "setting", configured)
-    at(service, MONDAY_7)
-    assert run(service.send_claim_reminders()) == 0
-    assert service.sent == []

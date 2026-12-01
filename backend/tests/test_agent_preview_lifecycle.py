@@ -5,6 +5,18 @@ import pytest
 from app.modules.agent import chat_actions,router
 
 
+def test_validation_review_shows_findings_without_internal_scoring_trace(monkeypatch):
+    data={'agent_drafts':[{'id':'draft','kind':'idea_validation','status':'pending','ref':'idea'}],
+          'validation_history':[{'id':'idea','title':'Bicycle repairs','score':46,'verdict':'Developing Fit',
+              'result':{'trace':{'secret_engine_marker':'internal'},'risk_flags':[{'note':'Test customer demand','dimension':'internal_dimension'}],
+                        'experiments':[{'name':'Pricing test','method':'Offer paid repairs','sample_size':30}]}}]}
+    orch=SimpleNamespace(rt=SimpleNamespace(business=SimpleNamespace(load=AsyncMock(return_value=data))))
+    monkeypatch.setattr(router,'get_orchestrator',lambda:orch)
+    result=asyncio.run(chat_actions.preview({'id':'owner'},'A',draft_id='draft'))
+    assert 'Test customer demand' in result['text'] and 'Pricing test' in result['text']
+    assert 'internal' not in result['text'] and 'Trace' not in result['text']
+
+
 @pytest.mark.parametrize('tool',['send_quotation','send_invoice','send_contract','send_receipt','send_proposal','send_purchase_order','send_credit_note','send_payment_reminder'])
 def test_completed_workflow_preview_never_reopens_approval(monkeypatch,tool):
     approvals=AsyncMock(return_value=[])

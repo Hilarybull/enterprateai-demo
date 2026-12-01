@@ -39,6 +39,7 @@ beforeEach(() => {
     calls.push({ path, method, body: typeof init.body === "string" ? JSON.parse(init.body) : null });
     let out = {};
     if (/\/agent\/requests$/.test(path)) out = started;
+    else if (/\/workflow-runs\/run-q\/read$/.test(path)) out = { by: "model", values: { items: [{ product_id: "p4", name: "Bookkeeping", quantity: 1, unit_price: 200 }] } };
     else if (/\/workflow-runs\/run-q\/input$/.test(path)) out = { run: ready };
     else if (/\/workflow-runs\/run-q$/.test(path)) out = reads.length > 1 ? reads.shift() : reads[0];
     return new Response(JSON.stringify(out), { status: 200, headers: { "Content-Type": "application/json" } });

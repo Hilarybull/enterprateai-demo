@@ -36,7 +36,8 @@ def _context(data: dict) -> dict:
     """What the business has on record, in short: enough to guide, never a dump."""
     from app.modules.agent import business as bz, first_value
     p = data.get("workspace_profile") or {}
-    idea = first_value.known_answers("test_idea", data) or {}
+    saved_idea = (((data.get("quick_check_answers") or {}).get("test_idea") or {}).get("answers") or {})
+    idea = dict(saved_idea) if saved_idea.get("description") else first_value.known_answers("test_idea", data) or {}
     try:
         from app.modules.agent import figures
         f = figures.of(data)
@@ -67,17 +68,26 @@ async def _keep(orch, business_id: str, user_id: str, turns: list[dict]) -> None
 
 # ── The modules the Agent assigns work to ──────────────────────────────────────────────────────────────────────────────
 
-_IDEA_FIELDS = ("description", "customer", "where", "price", "cost", "monthly_sales", "capacity")
+_IDEA_FIELDS = ("description", "customer", "where", "problem", "demand", "price", "cost", "monthly_sales", "capacity", "fixed_costs")
 
 
 async def _save_idea(orch, business_id: str, args: dict) -> dict:
     from app.modules.agent import answer_memory, business as bz, first_value
     data = await orch.rt.business.load(business_id) or {}
     said = {k: args[k] for k in _IDEA_FIELDS if args.get(k) not in (None, "")}
+    from app.modules.agent.understanding import number_of
+    for key in ("price", "cost", "monthly_sales", "capacity", "fixed_costs"):
+        if key in said:
+            number = number_of(said[key])
+            if number is None or number < 0:
+                said.pop(key)
+            else:
+                said[key] = number
     if not said:
         return {"saved": False, "note": "nothing to save: ask what the idea is"}
-    held = first_value.known_answers("test_idea", data) or {}
-    new_idea = bool(said.get("description")) and str(said["description"]).strip().lower() != str(held.get("description") or "").strip().lower()
+    saved_idea = (((data.get("quick_check_answers") or {}).get("test_idea") or {}).get("answers") or {})
+    held = dict(saved_idea) if saved_idea.get("description") else first_value.known_answers("test_idea", data) or {}
+    new_idea = bool(said.get("description")) and (not saved_idea.get("description") or args.get("new_idea") is True)
     merged = dict(said) if new_idea else {**held, **said}
     result = first_value.assess("test_idea", merged, data) or {}
 
@@ -87,7 +97,7 @@ async def _save_idea(orch, business_id: str, args: dict) -> dict:
     missing = [w for k, w in (("customer", "who it's for"), ("price", "the price"), ("cost", "the cost per sale"), ("monthly_sales", "expected sales a month"))
                if merged.get(k) in (None, "")]
     return {"saved": True, "idea": merged.get("description"), "score": result.get("score"), "viability": result.get("classification"),
-            "still_needed": missing}
+            "still_needed": missing, "metrics":result.get("metrics") or [], "gaps":result.get("blockers") or []}
 
 
 async def _business_plan(orch, user: dict, business_id: str, args: dict) -> dict:

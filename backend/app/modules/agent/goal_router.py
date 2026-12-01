@@ -835,7 +835,9 @@ async def _premium_context(user: dict, business_id: str, goal_key: str, raw: dic
                 data = {**data, "_owner_name": name}
         except Exception:      # noqa: BLE001 - asked instead
             pass
-    answers = {**first_value.known_answers(goal_key, data), **_read_answers(goal_key, raw)}
+    supplied = _read_answers(goal_key, raw)
+    records = {} if goal_key == "test_idea" and supplied.get("description") else first_value.known_answers(goal_key, data)
+    answers = {**records, **supplied}
     if (raw or {}).get("currency"):      # the case's own, kept with its figures
         answers["currency"] = raw["currency"]
     return data, answers, first_value.assess(goal_key, answers, data)

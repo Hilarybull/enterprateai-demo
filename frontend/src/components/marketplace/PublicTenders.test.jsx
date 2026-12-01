@@ -31,6 +31,17 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+test('embedded tender details and filters keep the main chat route',async()=>{
+  apiRequest.mockImplementation(async path=>path.includes('?') ? {items:[notice(1)],total:1,page_size:24} : notice(1));
+  render(<MemoryRouter initialEntries={['/agent']}><PublicTenders embedded initialTenderId='notice:1' /><Where /></MemoryRouter>);
+  expect(await screen.findByRole('heading',{name:'Tender from page 1'})).toBeTruthy();
+  expect(screen.getByTestId('location').textContent).toBe('/agent');
+  fireEvent.click(screen.getByRole('button',{name:'Back to public tenders'}));
+  await screen.findByLabelText('Notice status');
+  fireEvent.change(screen.getByLabelText('Location'),{target:{value:'London'}});
+  expect(screen.getByTestId('location').textContent).toBe('/agent');
+});
+
 test("a third free tender shows an upgrade invitation instead of a load error", async () => {
   signedIn = true;
   apiRequest.mockImplementation(async path => {

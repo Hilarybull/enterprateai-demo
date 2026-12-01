@@ -161,20 +161,22 @@ def monthly_values(s: dict, kind: str, p: dict, m: int):
     R, C, E = s["revenue_monthly"], s["cost_of_sales_monthly"], s["expenses_monthly"]
     if kind in ("client_loss", "revenue_drop"):
         pct = (p.get("client_loss_pct") if kind == "client_loss" else p.get("revenue_drop_pct")) or 0
-        ramp = _cycle_months(s.get("sales_cycle_days"))
-        if kind == "client_loss":
-            ramp = max(2, ramp)
-        f = 1 - pct / 100 * _progress(m, ramp)
+        # MODEL.md 1.7: percentage scenarios apply in full from month 1.
+        f = max(0.0, 1 - pct / 100)
         return R * f, C * f, E
     if kind == "price_change":
         e = p.get("price_elasticity")
         e = DEFAULT_ELASTICITY if e is None else e
-        # READING (3), as clarified in review: the price ramp is the sales cycle in months, capped at 2.
-        P = 1 + (p.get("price_change_pct") or 0) / 100 * _progress(m, min(2, _cycle_months(s.get("sales_cycle_days"))))
+        # MODEL.md 1.7: apply the full change from its effective month.
+        if m < max(1, int(p.get("effective_month") or 1)):
+            return R, C, E
+        P = max(0.01, 1 + (p.get("price_change_pct") or 0) / 100)
         q = P ** e
-        return R * P * q, C * q, E
+        selected = p.get("selected_product_revenue_monthly") or 0
+        share = min(1.0, selected / R) if selected > 0 and R > 0 else 1.0
+        return R * (1 - share) + R * share * P * q, C * (1 - share) + C * share * q, E
     if kind == "cost_increase":
-        f = 1 + (p.get("cost_increase_pct") or 0) / 100 * _progress(m, 2)
+        f = 1 + (p.get("cost_increase_pct") or 0) / 100
         return R, C * f, E * f
     if kind == "hire_staff":
         n, pay = p.get("employee_count") or 0, p.get("employee_monthly_cost") or 0

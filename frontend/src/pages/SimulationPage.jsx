@@ -1774,7 +1774,7 @@ export default function SimulationPage() {
                   <table className="min-w-full text-xs">
                     <thead className="bg-slate-50 text-slate-500">
                       <tr>
-                        {["Month","Revenue","Receivables","Expenses","Total costs","Gross Profit","Gross Margin %","Cum. Profit","Cash balance","Status"].map((h) => (
+                        {["Month","Revenue","Receivables","Expenses","Gross Profit","Gross Margin %","Cum. Profit","Cash balance","Status"].map((h) => (
                           <th key={h} className="px-3 py-2 text-left font-semibold whitespace-nowrap">{h}</th>
                         ))}
                       </tr>
@@ -1788,7 +1788,7 @@ export default function SimulationPage() {
                             <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.revenue, currency)}</td>
                             <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(row.accruals, currency)}</td>
                             <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(Number(row.expenses || 0) + Number(row.cost_of_sales || 0), currency)}</td>
-                            <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.costs, currency)}</td>
+                            {/* <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.costs, currency)}</td> */}
                             <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.gross_profit, currency)}</td>
                             <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{row.gross_margin_pct != null ? `${row.gross_margin_pct}%` : "—"}</td>
                             <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(row._cumGross, currency)}</td>
@@ -2256,7 +2256,6 @@ export function ScenarioOutput({
   const deltas = activeRun.deltas || {};
   const runRisks = Array.isArray(activeRun.risk_signals) ? activeRun.risk_signals : [];
   const runRecs = Array.isArray(activeRun.recommendations) ? activeRun.recommendations : [];
-  const scenarioMeaning = buildScenarioMeaning(activeRun, timeline, currency);
 
   const rawTimelineRows = maxTimelineRows ? timeline.slice(0, maxTimelineRows) : timeline;
   const isTrimmed = maxTimelineRows && timeline.length > maxTimelineRows;
@@ -2413,7 +2412,6 @@ export function ScenarioOutput({
         ) : null}
         {!hideTimelineAndMeaning ? <CashOutlookChart rows={timelineRows} currency={currency} monthLabel={formatMonthLabel} /> : null}
         </details>
-        {!hideTimelineAndMeaning ? <div className="mt-4 rounded-xl bg-white/80 p-4 text-sm leading-6 text-slate-700"><div className="mb-1 font-semibold text-slate-900">What this means for you</div><p>{scenarioMeaning.split(". ")[0]}.</p><details className="mt-2"><summary className="cursor-pointer font-medium text-indigo-700">Read the full explanation</summary><p className="mt-2">{scenarioMeaning}</p></details></div> : null}
       </div>
 
       {!hideTimelineAndMeaning && timeline?.length ? (
@@ -2463,12 +2461,13 @@ export function ScenarioOutput({
                       <InfoTip text="All expenses, including direct costs to deliver your products or services. Linked supplier bills are counted once." />
                     </div>
                   </th>
+                  {/* Total costs are still calculated for profit and cash, but duplicate the expense breakdown.
                   <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
                     <div className="flex items-center justify-end gap-1.5">
                       <span>Total costs</span>
                       <InfoTip text="Total expenses and any other costs included in this scenario." />
                     </div>
-                  </th>
+                  </th> */}
                   <th className="px-3 py-2 text-right font-semibold whitespace-nowrap">
                     <div className="flex items-center justify-end gap-1.5">
                       <span>Gross Profit</span>
@@ -2506,7 +2505,7 @@ export function ScenarioOutput({
                   <tr className="border-t border-slate-100 bg-slate-50/70" data-current-month-row
                     title="Recorded Business Operations actuals; no forecast for this month">
                     <td className="sticky left-0 z-10 bg-slate-50 px-3 py-3 font-semibold text-slate-700 whitespace-nowrap">{projectionSummary.current_month.label} <span className="ml-1 rounded-full bg-indigo-100 px-2 py-1 text-[11px] text-indigo-700">Actual to date</span></td>
-                    {["revenue", "receivables", "expenses", "costs", "gross_profit"].map(key => <td key={key} className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(key === "expenses" ? Number(projectionSummary.current_month.recorded_so_far.expenses || 0) + Number(projectionSummary.current_month.recorded_so_far.cost_of_sales || 0) : projectionSummary.current_month.recorded_so_far[key], currency)}</td>)}
+                    {["revenue", "receivables", "expenses", "gross_profit"].map(key => <td key={key} className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(key === "expenses" ? Number(projectionSummary.current_month.recorded_so_far.expenses || 0) + Number(projectionSummary.current_month.recorded_so_far.cost_of_sales || 0) : projectionSummary.current_month.recorded_so_far[key], currency)}</td>)}
                     <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{projectionSummary.current_month.recorded_so_far.gross_margin_pct != null ? `${projectionSummary.current_month.recorded_so_far.gross_margin_pct}%` : "—"}</td>
                     <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(projectionSummary.current_month.recorded_so_far.profit, currency)}</td>
                     <td className="px-3 py-2 text-right font-semibold whitespace-nowrap text-slate-700">{formatCurrency(projectionSummary.current_month.cash_today, currency)}</td>
@@ -2520,7 +2519,7 @@ export function ScenarioOutput({
                       <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.revenue, currency)}</td>
                       <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(row.accruals, currency)}</td>
                       <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(Number(row.expenses || 0) + Number(row.cost_of_sales || 0), currency)}</td>
-                      <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.costs, currency)}</td>
+                      {/* <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.costs, currency)}</td> */}
                       <td className="px-3 py-2 text-right text-slate-700 whitespace-nowrap">{formatCurrency(row.gross_profit, currency)}</td>
                       <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{row.gross_margin_pct != null ? `${row.gross_margin_pct}%` : "—"}</td>
                       <td className="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{formatCurrency(row._cumGross, currency)}</td>
@@ -2770,55 +2769,6 @@ export function ScenarioOutput({
             info="Difference between scenario and baseline."
           />
         </div>
-      ) : null}
-
-      {timeline?.length ? (
-        <details className="rounded-2xl border border-slate-200 bg-white p-4" data-cash-ratios>
-          <summary className="cursor-pointer font-semibold text-slate-900">Is your profit turning into cash?</summary>
-          <div className="flex items-center justify-between">
-            <p className="mt-1 text-sm text-slate-500">A closer look at the final month.</p>
-            <InfoTip text="Measures the gap between paper profit and actual cash. Receivable Exposure > 1 or Cash Conversion < 0.3 indicates high risk." />
-          </div>
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {(() => {
-              const last = timeline[timeline.length - 1];
-              return (
-                <>
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="text-[10px] uppercase tracking-wide text-slate-500">Cash compared with profit</div>
-                    <div className="mt-1 flex items-baseline gap-2">
-                      <span className={`text-lg font-bold ${typeof last?.cash_conversion_ratio === "number" && last.cash_conversion_ratio < 0.3 ? "text-rose-600" : "text-slate-900"}`} data-ratio="cash_conversion">
-                        {ratioText(last?.cash_conversion_ratio, last?.cash_conversion_state)}
-                      </span>
-                      <span className="text-xs text-slate-500">Ratio</span>
-                    </div>
-                    <p className="mt-2 text-xs leading-5 text-slate-500">Below 0.3 can mean profit is not reaching your bank account.</p>
-                  </div>
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="text-[10px] uppercase tracking-wide text-slate-500">Money customers still owe</div>
-                    <div className="mt-1 flex items-baseline gap-2">
-                      <span className={`text-lg font-bold ${last?.receivable_exposure_state === "unbounded" || (last?.receivable_exposure_ratio ?? 0) >= 1.0 ? "text-rose-600" : (last?.receivable_exposure_ratio ?? 0) >= 0.5 ? "text-amber-600" : "text-slate-900"}`} data-ratio="receivable_exposure">
-                        {ratioText(last?.receivable_exposure_ratio, last?.receivable_exposure_state)}
-                      </span>
-                      <span className="text-xs text-slate-500">Ratio</span>
-                    </div>
-                    <p className="mt-2 text-xs leading-5 text-slate-500">At 1 or above, customers owe more than your available cash.</p>
-                  </div>
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="text-[10px] uppercase tracking-wide text-slate-500">Profit waiting to be paid</div>
-                    <div className="mt-1 flex items-baseline gap-2">
-                      <span className="text-lg font-bold text-slate-900" data-ratio="delayed_revenue">
-                        {typeof last?.delayed_revenue_pct === "number" ? `${(last.delayed_revenue_pct * 100).toFixed(1)}%` : ratioText(null, last?.delayed_revenue_state)}
-                      </span>
-                      <span className="text-xs text-slate-500">of Profit</span>
-                    </div>
-                    <p className="mt-2 text-xs leading-5 text-slate-500">The share of profit still tied up in unpaid sales.</p>
-                  </div>
-                </>
-              );
-            })()}
-          </div>
-        </details>
       ) : null}
 
       {!hideTimelineAndMeaning && projectionSummary?.how_calculated ? (

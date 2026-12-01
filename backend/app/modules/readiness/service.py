@@ -602,8 +602,11 @@ class ReadinessService:
 
         said = (((data.get("quick_check_answers") or {}).get("need_funding") or {}).get("answers") or {}) if subject_type == rules.FUNDING else \
             (((data.get("quick_check_answers") or {}).get("launch") or {}).get("answers") or {})
-        shared = {k: (v or {}).get("value") for k, v in (data.get("shared_answers") or {}).items() if isinstance(v, dict)}
         wp = data.get("workspace_profile") or {}
+        from app.modules.agent.answer_memory import same_offering
+        own_offering = str(engine.get(data.get("_case_now") or {},"offer.launch_scope") or wp.get("description") or wp.get("key_offering_focus") or "")
+        shared = {k:v.get("value") for k,v in (data.get("shared_answers") or {}).items() if isinstance(v,dict)
+                  and (v.get("goal") != "test_idea" or same_offering(v.get("offering"),own_offering))}
         place = ", ".join(x for x in (str(wp.get("city") or "").strip(), str(wp.get("country") or "").strip()) if x)
         chat = "your funding chat" if subject_type == rules.FUNDING else "your launch check"
         # The research the owner adopted (its latest dataset version): their figures, their answers to its questions, and
@@ -696,6 +699,8 @@ class ReadinessService:
             # Where it trades and how it wins customers, from the other checks and the research (the owner's QA, 21 Oct:
             # "listen to other modules and populate these")
             others = {k: ((data.get("quick_check_answers") or {}).get(k) or {}).get("answers") or {} for k in ("launch", "more_customers", "price_offer", "test_idea")}
+            if not same_offering(others["test_idea"].get("description"),own_offering):
+                others["test_idea"] = {}
             for g in ("launch", "more_customers", "price_offer", "test_idea"):
                 take("market.location", others[g].get("where"), f"your {g.replace('_', ' ')} check")
                 take("market.acquisition_approach", _channels_in_words(others[g].get("channel") or others[g].get("route")), f"your {g.replace('_', ' ')} check")

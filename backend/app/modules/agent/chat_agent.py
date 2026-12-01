@@ -162,9 +162,12 @@ TOOLS: list[dict] = [
     {"name": "work_on_launch", "description": "Do something on a launch plan (Launch Readiness) with the owner's request in their own words. Its reply, "
                                               "with its buttons and cards, goes to the owner as it is, prices said first.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["request"], "properties": {"request": {"type": "string"}}}},
-    {"name": "save_idea", "description": "Keep what they said about a business idea (only the fields they said) and get its free viability check back.",
+    {"name": "save_idea", "description": "Keep what they said about a business idea (only the fields they said) and get its free viability check back. Set new_idea true when the owner explicitly switches to a different idea; keep it false for follow-ups, wording changes and corrections to the same idea.",
      "input_schema": {"type": "object", "additionalProperties": False, "properties": {
-         k: {"type": "string"} for k in ("description", "customer", "where", "price", "cost", "monthly_sales", "capacity")}}},
+         "new_idea":{"type":"boolean"},
+         "demand":{"type":"string","enum":["assumption_only","market_research","enquiries","LOIs","paying_customers","repeat_paying_customers","paid_pilot"]},
+         **{k: {"type": "string"} for k in ("description", "customer", "where", "problem")},
+         **{k: {"type": "number", "description": "Numeric value only, without currency symbols, units or explanatory text."} for k in ("price", "cost", "monthly_sales", "capacity", "fixed_costs")}}}},
     {"name": "run_idea_validation", "description": "The full Idea Validation of the saved idea. start false first: its price is said. start true only after their yes.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["start"], "properties": {"start": {"type": "boolean"}}}},
     {"name": "write_business_plan", "description": "Write the business plan. purpose is who reads it (investors, a bank or lender, a grant, my own planning): "
@@ -683,7 +686,10 @@ async def _use(orch, user: dict, business_id: str, known: dict, body, name: str,
             goal = args.get("goal")
             if goal not in ("test_idea","price_offer","more_customers","business_risks"):
                 return {"error":"Choose an available research service."}
-            answers = first_value.known_answers(goal,data) or {}
+            saved_answers = (((data.get("quick_check_answers") or {}).get(goal) or {}).get("answers") or {})
+            answers = {**(first_value.known_answers(goal,data) or {}),**saved_answers}
+            if goal == "test_idea" and saved_answers.get("description"):
+                answers = dict(saved_answers)
             body_in = goal_router.QuickCheckIn(answers=answers)
             quote = await goal_router.quick_check_premium_quote(business_id,goal,body_in,user)
             if not quote.get("allowed"):

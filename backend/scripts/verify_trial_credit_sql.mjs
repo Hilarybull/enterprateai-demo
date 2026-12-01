@@ -49,5 +49,22 @@ try {
  await q(`select release_credits($1,'u:role-check')`,[roleHold]);
  assert.equal((await q(`select available_credits from credit_wallets where user_id='u'`))[0].available_credits,500);
  await db.exec('reset role');
- console.log(JSON.stringify({migrations:'passed',welcome_once:200,legacy_trial_topup:200,paid_allocation:500,no_rollover:true,pre_upgrade_release_expired:true,post_expiry_release_expired:true,paid_release_preserved:true,replayed_migration:'passed',archive_storage:'passed'}));
+ // New release migrations: policies and the once-only refresh of existing free trials.
+ await db.exec(`create table email_settings(kind text primary key,enabled boolean); alter table user_subscriptions add column billing_period text; alter table user_subscriptions add column current_period_start timestamptz; alter table user_subscriptions add column current_period_end timestamptz; alter table user_subscriptions add column updated_at timestamptz; create unique index subscriptions_user_unique on user_subscriptions(user_id);`);
+ await q(`insert into users(id,created_at) values('refresh-free',now()),('refresh-paid',now())`);
+ await q(`select grant_credits('refresh-free',50,'allocation','explorer initial credit allocation',null)`);
+ await q(`select reserve_credits('refresh-free','agent_task',40,'00000000-0000-4000-8000-000000000006','refresh:used')`);
+ await q(`select commit_credits('00000000-0000-4000-8000-000000000006','refresh:used')`);
+ await q(`select grant_credits('refresh-free',70,'promotion','Purchased or administrator credits',null)`);
+ await q(`select grant_credits('refresh-paid',500,'allocation','Paid allocation',null)`);
+ await q(`insert into user_subscriptions(user_id,plan_key,status) values('refresh-paid','starter_insight','active')`);
+ for(const file of ['061_readiness_and_monday_controls.sql','062_fresh_existing_free_trials.sql']) await db.exec(fs.readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+ assert.equal((await q(`select available_credits from credit_wallets where user_id='refresh-free'`))[0].available_credits,270);
+ assert.equal((await q(`select available_credits from credit_wallets where user_id='refresh-paid'`))[0].available_credits,500);
+ assert.equal((await q(`select enabled from email_settings where kind='claim_weekly_reminder'`))[0].enabled,false);
+ assert.equal((await q(`select (current_period_end-current_period_start)=interval '14 days' as valid from user_subscriptions where user_id='refresh-free'`))[0].valid,true);
+ await db.exec(fs.readFileSync(new URL('../migrations/062_fresh_existing_free_trials.sql',import.meta.url),'utf8'));
+ assert.equal((await q(`select available_credits from credit_wallets where user_id='refresh-free'`))[0].available_credits,270);
+ assert.equal((await q(`select has_function_privilege('authenticated','public.refresh_free_trial_once(text,text)','execute') as allowed`))[0].allowed,false);
+ console.log(JSON.stringify({migrations:'passed',welcome_once:200,legacy_trial_topup:200,paid_allocation:500,no_rollover:true,pre_upgrade_release_expired:true,post_expiry_release_expired:true,paid_release_preserved:true,replayed_migration:'passed',archive_storage:'passed',readiness_policy:'passed',free_trial_refresh:'passed',paid_credits_preserved:'passed'}));
 }finally{await db.close();}

@@ -137,9 +137,9 @@ Timeline rows show `expenses` = operating expenses + interest + tax set aside, s
 
 | Scenario | Rule |
 |---|---|
-| Client loss / revenue drop | Revenue and cost of sales × (1 − loss% × progress). Ramp: the sales cycle in months (1–3; at least 2 for client loss) |
-| Price change | Price factor P = 1 + change × progress (ramp 1–2 months). Volume factor q = P^elasticity. Selected share s of revenue: revenue = R(1−s) + R·s·P·q; cost of sales = C(1−s) + C·s·q |
-| Cost increase | Operating expenses and cost of sales × (1 + inc × progress), 2-month ramp |
+| Client loss / revenue drop | Revenue and cost of sales × max(0, 1 − loss%). Full change from month 1 (projection-1.7). |
+| Price change | From the effective month, full price factor P = max(0.01, 1 + change). Volume factor q = P^elasticity. Selected share s of revenue: revenue = R(1−s) + R·s·P·q; cost of sales = C(1−s) + C·s·q (projection-1.7). |
+| Cost increase | Operating expenses and cost of sales × (1 + inc), in full from month 1 (projection-1.7). |
 | Reduce fixed costs | Operating expenses × (1 − red × progress), 2-month ramp |
 | Hire staff | From the start month: + n × pay × (1 + on-costs). Recruitment n × cost in the start month. Optional revenue n × r × min(1, (m − start + 1)/ramp), with cost of sales at the current ratio |
 | Delay a hire | Operating expenses − n × pay × (1 + on-costs), from month 1 |

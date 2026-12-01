@@ -61,6 +61,15 @@ def remember(data: dict, goal: str, answers: dict, now: datetime | None = None, 
     data.setdefault("quick_check_answers", {})[goal] = {"answers": clean, "offering": str(offering or "")[:200], "at": now.isoformat(),
                                                         **({"currency": currency} if currency else {}), **({"result": result} if result else {})}
     shared = data.setdefault("shared_answers", {})
+    profile = data.get("workspace_profile") or {}
+    business_offer = profile.get("description") or profile.get("key_offering_focus") or ""
+    if goal == "test_idea" and offering and business_offer and not same_offering(offering,business_offer):
+        # A separate idea has its own saved answers; it must not replace the company's
+        # shared customer, location or offer when another service reads those fields.
+        for field in list(shared):
+            if isinstance(shared[field],dict) and shared[field].get("goal") == "test_idea":
+                shared.pop(field)
+        return
     for key, value in clean.items():
         field = ALIAS.get(key, key)
         if field in SHARED or field == "sell":

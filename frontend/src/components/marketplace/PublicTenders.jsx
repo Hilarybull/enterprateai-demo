@@ -96,8 +96,11 @@ function Listing({ item, onOpen, children }) {
   </article>;
 }
 
-export default function PublicTenders({ query }) {
-  const [params, setParams] = useSearchParams();
+export default function PublicTenders({ query, embedded = false, initialTenderId = "" }) {
+  const [routeParams, setRouteParams] = useSearchParams();
+  const [panelParams, setPanelParams] = useState(() => new URLSearchParams(initialTenderId ? {tender:initialTenderId} : {}));
+  const params = embedded ? panelParams : routeParams;
+  const setParams = embedded ? setPanelParams : setRouteParams;
   const navigate = useNavigate();
   const token = useAuthStore((state) => state.token);
   const workspaceId = useWorkspaceStore((state) => state.workspaceId);
@@ -122,6 +125,7 @@ export default function PublicTenders({ query }) {
   const scope = workspaceId ? "?workspace_id=" + encodeURIComponent(workspaceId) : "";
 
   function update(key, value) {
+    if (key === "tender") setResults(null);
     const next = new URLSearchParams(params);
     if (value) next.set(key, value); else next.delete(key);
     setParams(next);
@@ -147,7 +151,7 @@ export default function PublicTenders({ query }) {
     }, detail ? 0 : 200);
     return () => { active = false; clearTimeout(timer); };
   }, [detail, query, stage, page, industry, location, category, from, to, sme, retry, token]);
-  useEffect(() => { if (detail && results) contentTop.current?.scrollIntoView({ block: "start", behavior: "smooth" }); }, [detail, results]);
+  useEffect(() => { if (detail && results) contentTop.current?.scrollIntoView?.({ block: "start", behavior: "smooth" }); }, [detail, results]);
 
   useEffect(() => {
     let active = true;

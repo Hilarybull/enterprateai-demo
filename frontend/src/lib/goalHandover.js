@@ -33,4 +33,3 @@ export function carriedText(session) {
   }
   return `${(sentence || said).replace(/\.\./g, ".").trim()}${/[.!?]$/.test(sentence || said) ? "" : "."}`.slice(0, 600);
 }
-
