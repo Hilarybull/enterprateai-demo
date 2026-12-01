@@ -12,6 +12,21 @@ import { useAuthStore } from "../store/auth";
 let calls;
 let replies;      // what the Agent says to each typed message, in order (the last one repeats)
 
+it("keeps the customer and amount while asking only for the sale description",async()=>{
+  replies=[{kind:'needs_input',capability:'new_invoice',message:'What should this invoice include?',fields:[
+    {key:'customer_name',label:'Customer name',type:'text',required:true,default:'Loken Ltd'},
+    {key:'customer_email',label:'Customer email',type:'email',required:false},
+    {key:'items',label:'Items',type:'line_items',required:true,suggested:[{name:'',quantity:1,unit_price:300}],catalogue:[]}
+  ]},{kind:'answer',conversational:true,message:'Your invoice draft is ready for review.'}];
+  await open(); await ask('craete sn invoice for loken ltd for 300');
+  await ask('abc@example.test');
+  expect(await screen.findByText('What are you charging for? I already have the amount.')).toBeTruthy();
+  expect(screen.queryByText(/What's the price for/)).toBeNull();
+  await ask('House Agency');
+  expect(await screen.findByText('Your invoice draft is ready for review.')).toBeTruthy();
+  expect(sent(/\/agent\/requests$/).at(-1).body.params).toMatchObject({customer_name:'Loken Ltd',items:[{name:'House Agency',quantity:1,unit_price:300}]});
+});
+
 it.each(["That's all!", "that’s all", "That's all, create it"])("retains a catalogue price and finishes on %s", async (done) => {
   replies=[{kind:'needs_input',capability:'new_invoice',message:'What should this invoice include?',fields:[{key:'items',label:'Items',type:'line_items',required:true,catalogue:[{id:'food',name:'Food',unit_price:0}],suggested:[{product_id:'food',name:'Food',quantity:50,unit_price:''}]}]}, {kind:'answer',conversational:true,message:'Invoice draft prepared.'}];
   await open(); await ask('Create my invoice');

@@ -57,10 +57,10 @@ SCHEMAS: dict[str, list[dict]] = {
                      *_RECURRING,
                      _f("timeline", "duration", "How long the work or the agreement runs, if said.", "over 6 weeks", "for 12 months"),
                      _f("valid_until", "date", "Until when the proposal is valid, if said.", "valid until 30 November")],
-    "new_invoice": [*_CUSTOMER, _ITEMS, _f("due_date", "date", "When payment is due, if said.", "due in 14 days", "by Friday"),
+    "new_invoice": [*_CUSTOMER, _ITEMS, _f("amount", "money", "A stated invoice amount when no item or service is described. Keep it separate from the customer's name. Invoice for Loken Ltd for 300 means customer Loken Ltd, amount 300, items null. Understand typos and varied wording from context.", "300"), _f("due_date", "date", "When payment is due, if said.", "due in 14 days", "by Friday"),
                     _f("vat_rate", "number", "The VAT rate as a percentage, if said ('no VAT' is 0).", "plus 20% VAT", "no VAT"),
                     _f("notes", "text", "A note to the customer, if said.", "thanks for your business")],
-    "enquiry_to_quote": [*_CUSTOMER, _ITEMS, _f("valid_until", "date", "Until when the quotation is valid, if said.", "valid for 30 days"),
+    "enquiry_to_quote": [*_CUSTOMER, _ITEMS, _f("amount", "money", "A stated quotation amount when no item or service is described. Keep it separate from the customer. Items are null until the actual work is described.", "300"), _f("valid_until", "date", "Until when the quotation is valid, if said.", "valid for 30 days"),
                          _f("vat_rate", "number", "The VAT rate as a percentage, if said.", "plus VAT at 20%")],
     "quote_to_cash": [_f("quote_id", "quote", "Which quotation: its reference or the customer it was for.", "QUO-1131026", "the Brightway quote")],
     "receipt_send": [_f("invoice_id", "invoice", "Which invoice the receipt is for: its reference or customer.", "INV-7", "Sam's invoice")],
@@ -112,6 +112,7 @@ _SYSTEM = (
     "\"span\": \"<the exact words of the request the value came from>\"}}}. Give every key in the schema.\n"
     "Rules:\n"
     "- A field the request does not state is null. Never guess, never fill a default, never take a value from the examples.\n"
+    "- Understand informal wording, misspellings and short follow-ups in the conversation's context. Separate the recipient from the work and the amount: in 'craete sn invoice for loken ltd for 300', the customer is loken ltd, amount is 300, and items is null because no work was described. A company name or the whole request is never an item description.\n"
     "- span is copied character for character from the request.\n"
     "- Words have roles: command words ('add', 'create', 'draft', 'to my catalogue') and connecting words are never part of a "
     "name or a description; a supplier ('from Costco') is not a date ('today'); a customer is not the scope; a price that "

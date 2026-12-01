@@ -247,6 +247,9 @@ def read(text: str, today: date) -> dict[str, Any]:
 
     # Who it is for, and what for.
     body = _LEAD.sub("", re.sub(r"\s+", " ", rest), count=1)
+    document = re.search(rf"\b(?:{_DOC})\s+(?:for|to|with)\b", body, re.I)
+    if document:
+        body = body[document.start():]
     # "a business proposal", "a formal quotation", "a quick invoice": the word before the document's name describes it; it is nobody's name.
     body = re.sub(rf"^(?:(?:{_KIND})\s+){{1,2}}(?=(?:{_DOC})\b)", "", body, count=1, flags=re.I)
     clauses = [c.strip(" .;:") for c in re.split(r"\s*,\s*", body) if c.strip(" .;:")]
@@ -316,6 +319,11 @@ def read(text: str, today: date) -> dict[str, Any]:
         work = extra.pop(0)
     if work:
         work = re.sub(r"^(?:(?:for|about|regarding|in|on)\s+)+", "", work.strip(" .,:;-"), flags=re.I)
+        if party and re.fullmatch(rf"[£$€₦]?\s*{_NUM}",work):
+            amount=float(re.sub(r"[^\d.]","",work))
+            out["amount"]=amount
+            out["items"]=[{"name":"","quantity":1,"unit_price":amount}]
+            work=None
         if work and not _REF.fullmatch(work) and not _WHEN.fullmatch(work):      # "last month" says when, not what
             out["work"] = work
     if extra:

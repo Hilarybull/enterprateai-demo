@@ -699,6 +699,11 @@ class Orchestrator:
                 model_fields = understood.get("fields") or {}
                 answered = state.get("answers") or {}
                 filled = extraction_defaults(fields, model_fields, answered)
+                amount = (model_fields.get("amount") or {}).get("value")
+                if run.get("workflow_key") in ("new_invoice","enquiry_to_quote") and amount is not None and not model_fields.get("items"):
+                    filled = [{**f,"suggested":[{"name":"","quantity":1,"unit_price":amount}]} if f.get("key")=="items" else f for f in filled]
+                    # The model identified an amount without a sale description. A fallback must not turn the customer into an item.
+                    answered={**answered,"items":[]}
                 text = str((state.get("params") or {}).get("body") or run.get("goal") or "")
                 if not text.strip():
                     return filled

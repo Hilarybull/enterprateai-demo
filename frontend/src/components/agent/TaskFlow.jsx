@@ -567,7 +567,12 @@ export function useTaskFlow({ say, onChanged, onDetails, inline = false, onQuest
       await follow(res?.run);
     } catch (e) {
       answeredIn.current[run.id] = before;      // refused: the same questions are still being asked
-      setError(agentErrorMessage(e, "That answer couldn't be saved. Please give it again."));
+      const message=agentErrorMessage(e, "That answer couldn't be saved. Please try again; your previous answers are kept.");
+      setError(message);
+      if(out.current.onQuestion) {
+        tell({tone:"rose",text:message,runId:run.id});
+        out.current.onQuestion({run,question:run.pending_question || {fields:[]},answer:(next)=>answer(next,{},run),discard:()=>discardRun(run)});
+      }
     } finally {
       setSending(false);
     }

@@ -338,7 +338,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   function startTaskQuestions({ question, answer, discard, run = null }) {
     const fields = question.fields || [];
     // Items the owner already named ("Service is SAP S4HANA Material Management") are kept, waiting only for their price (the owner, 11 Nov)
-    const said = (f) => (f.suggested || []).filter((r) => r.product_id || String(r.name || "").trim())
+    const said = (f) => (f.suggested || []).filter((r) => r.product_id || String(r.name || "").trim() || Number(r.unit_price)>0)
       .map((r) => ({ product_id: r.product_id || null, name: r.product_id ? "" : String(r.name).trim(), quantity: Number(r.quantity) || 1, unit_price: r.unit_price ?? "", other: !r.product_id, label: r.name }));
     const values = Object.fromEntries(fields.map((f) => [f.key, f.type === "line_items" ? (known(f) ? f.default : said(f)) : questionDefault(f)]));
     taskAsk.current = { fields, values, answer, discard, at: 0, lead: question.question || "", filled: new Set(), runId: run?.id || null };
@@ -367,6 +367,11 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       || (known(a.fields[a.at]) && !a.fields[a.at].asked) || extra(a.fields[a.at]))) a.at += 1;
     if (a.at >= a.fields.length) return finishTask();
     const f = a.fields[a.at];
+    const undescribed = f.type === "line_items" ? (a.values[f.key] || []).find(r=>!r.product_id && !String(r.name || "").trim() && Number(r.unit_price)>0) : null;
+    if (undescribed) {
+      setMessages(previous=>[...previous,{role:"assistant",at:new Date().toISOString(),content:"What are you charging for? I already have the amount.",prompts:[]}]);
+      return;
+    }
     const unpriced = f.type === "line_items" ? (a.values[f.key] || []).find((r) => !(Number(r.unit_price) > 0)) : null;
     if (unpriced) {
       setMessages((prev) => [...prev, { role: "assistant", at: new Date().toISOString(), prompts: [],
@@ -444,6 +449,16 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       if (Number.isNaN(d.getTime())) { say("Which date? For example 30/11/2026, or pick one.", chipsFor(f, a.values)); return; }
       value = d.toISOString().slice(0, 10);
     } else if (f.type === "line_items") {
+      const undescribed=(a.values[f.key] || []).find(r=>!r.product_id && !String(r.name || "").trim() && Number(r.unit_price)>0);
+      if(undescribed) {
+        const description=t.replace(/^(?:it(?:'s| is)|for)\s+/i,"").trim();
+        const described=linesFromText(description,f.catalogue || [])[0];
+        undescribed.name=described?.name || description;
+        if(Number(described?.unit_price)>0) undescribed.unit_price=described.unit_price;
+        if(described?.product_id) undescribed.product_id=described.product_id;
+        undescribed.label=undescribed.name;
+        a.filled.add(f.key); a.at+=1; askTaskNext(); return;
+      }
       if (/^(?:that'?s all|that is all|all done|done|nothing (?:more|else)|no more|no(?:,? thanks)?|finish|go ahead|create (?:it|the invoice|the quote))(?:[,;.!\s]+(?:please|thanks|thank you|create it|go ahead|finish|prepare it))*[,;.!\s]*$/i.test(t.replace(/[’‘]/g,"'"))) {
         const checked = checkLines(f, a.values[f.key] || []);
         if (checked.error) { say(checked.error, chipsFor(f, a.values)); return; }
