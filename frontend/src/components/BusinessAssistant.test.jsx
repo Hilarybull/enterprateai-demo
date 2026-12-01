@@ -12,6 +12,17 @@ import { useAuthStore } from "../store/auth";
 let calls;
 let replies;      // what the Agent says to each typed message, in order (the last one repeats)
 
+it.each(["That's all!", "that’s all", "That's all, create it"])("retains a catalogue price and finishes on %s", async (done) => {
+  replies=[{kind:'needs_input',capability:'new_invoice',message:'What should this invoice include?',fields:[{key:'items',label:'Items',type:'line_items',required:true,catalogue:[{id:'food',name:'Food',unit_price:0}],suggested:[{product_id:'food',name:'Food',quantity:50,unit_price:''}]}]}, {kind:'answer',conversational:true,message:'Invoice draft prepared.'}];
+  await open(); await ask('Create my invoice');
+  expect(await screen.findByText(/What's the price for Food/)).toBeTruthy();
+  await ask('It’s ₦2,500 each');
+  expect(await screen.findByText(/Anything else/)).toBeTruthy();
+  await ask(done);
+  expect(await screen.findByText('Invoice draft prepared.')).toBeTruthy();
+  expect(sent(/\/agent\/requests$/).at(-1).body.params.items[0]).toMatchObject({product_id:'food',quantity:50,unit_price:2500});
+});
+
 beforeEach(() => {
   calls = [];
   replies = [{ kind: "answer", message: "Your revenue is steady.", conversational: true }];

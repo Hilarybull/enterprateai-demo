@@ -73,6 +73,8 @@ optional: if they say "later", "skip", "no email" or similar, leave it empty. A 
 discounts, notes, due dates or VAT unless they bring them up or a tool result asks for them.
 - When you have what a tool needs, call it. A message can also be a side question or a change while a task is in progress: \
 answer it, then carry on with the task.
+- Keep the recipient separate from the sale: in "Campus Hall Association, 40 lunch meals at 2500 each", Campus Hall Association is the customer, lunch meals is the item, 40 is the quantity and 2500 is the unit selling price. Company names can contain numbers and words such as for, and, or services. Resolve these roles from the full conversation and saved records. "That's all", "done" and "create it" finish item collection: call the document tool with all retained details, never ask for more items again. Ask only for a genuinely missing fact returned by the tool.
+- When the owner agrees to a research offer, execute it with research_business; never just repeat "I will research". Show its real quoted cost before starting paid research, and use confirmed=true only after the owner agrees to that quoted work. Get Marketplace listings with marketplace_listings instead of claiming they are unavailable.
 - Interpret the meaning of what the owner wrote, not a list of expected words or a command template. Different wording can express the same intent. Use the whole recent conversation and business records to resolve references and continue the right task. When the owner wants to approve, reject, send, or change something, first call list_pending_items and match the intended item from context and its details. If more than one item could fit, ask which one. Call decide_pending_item only when the latest message clearly authorizes that decision. Approval means carry out the approved action; approval without sending keeps it ready and sends nothing. For a requested edit, use revise_pending_item, show the changed draft, and leave it waiting for approval again. Never infer approval from an earlier message.
 - A tool result is the truth: never say something was created, saved, started, sent or charged unless a tool result says so. \
 Never invent figures, customers, prices or results. Never state a price for the app's own services yourself.
@@ -177,6 +179,10 @@ TOOLS: list[dict] = [
     {"name": "revise_pending_item", "description": "Edit one pending item using the owner's natural-language change request. The edited draft stays in review and is not sent. Use the item ID from list_pending_items, and describe only changes the owner actually requested.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["item_id", "instruction"],
                       "properties": {"item_id": {"type": "string"}, "instruction": {"type": "string"}}}},
+    {"name":"marketplace_listings", "description":"Read the business's Marketplace listing status or search public Marketplace listings. Read-only; never publishes a listing.",
+     "input_schema":{"type":"object","additionalProperties":False,"required":["mode","search"],"properties":{"mode":{"type":"string","enum":["my_listing","search"]},"search":{"type":"string"}}}},
+    {"name":"research_business", "description":"Quote or start real research into comparable services, competitors, prices, customers or business risks using saved answers. First call with confirmed=false to show price; after agreement call with confirmed=true for the same goal. Returns actual research progress/results.",
+     "input_schema":{"type":"object","additionalProperties":False,"required":["goal","confirmed"],"properties":{"goal":{"type":"string","enum":["test_idea","price_offer","more_customers","business_risks"]},"confirmed":{"type":"boolean"}}}},
     {"name": "hand_over", "description": "Pass the request to the module that runs its own flow.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["module"], "properties": {"module": {
          "type": "string", "enum": ["contract", "receipt", "payment", "purchase_order", "proposal", "customers",
@@ -250,8 +256,13 @@ def _answers(data: dict, args: dict, *, quote: bool) -> tuple[dict, list[str]]:
     products = _catalogue(data).get("products") or []
     items = []
     for it in args.get("items") or []:
-        label = str(it.get("name") or "").strip()
+        selected = next((p for p in products if str(p.get("id")) == str(it.get("product_id") or "")),None)
+        label = str(it.get("name") or (selected or {}).get("name") or "").strip()
         qty, price = it.get("quantity") or 0, it.get("unit_price")
+        p = next((p for p in products if _same(p.get("name"), label)), None)
+        if price in (None, "") and p:
+            from app.modules.agent.tools import product_price
+            price = product_price(p)
         if not label or not qty or qty <= 0:
             continue
         if price in (None, "") or float(price) <= 0:
@@ -480,6 +491,14 @@ async def turn(orch, user: dict, body, known: dict) -> dict | str | None:
             return {"kind":"answer", "conversational":True,
                     "message":"I couldn't load the saved funding options just now. This lookup used no credits. Please try again.",
                     "actions":[{"label":"Retry funding options", "kind":"explain", "prompt":"Show my funding options again"}]}
+    pending_research = (known.get("agent_research_quotes") or {}).get(str(user["id"])) or {}
+    visible = getattr(body,"history",None) or []
+    last_reply = next((h if isinstance(h,dict) else h.model_dump() for h in reversed(visible)
+                       if (h.get("role") if isinstance(h,dict) else h.role)=="assistant"),{})
+    if pending_research and last_reply.get("content") == pending_research.get("message") and re.fullmatch(r"\s*(?:ok(?:ay)?|yes|yep|sure|go ahead|start|yes[, ]+start|do it|proceed)[.!\s]*",text,re.I):
+        result = await _use(orch,user,business_id,known,body,"research_business",{"goal":pending_research["goal"],"confirmed":True})
+        if result.get("final"):
+            return result["final"]
     # Resume a funding conversion directly, including a follow-up to the older rate question.
     # A rate lookup or confirmation does not require another model-generated reply.
     from app.modules.agent import converse
@@ -653,6 +672,51 @@ async def _use(orch, user: dict, business_id: str, known: dict, body, name: str,
             return find_customer(known, args.get("name"))
         if name == "read_catalogue":
             return read_catalogue(known)
+        if name == "marketplace_listings":
+            from app.modules.marketplace import service
+            if args.get("mode") == "my_listing":
+                return await service.get_listing_status(user_id=user["id"],workspace_id=business_id)
+            return await service.list_marketplace(search=str(args.get("search") or ""),page=1,page_size=12)
+        if name == "research_business":
+            from app.modules.agent import goal_router, first_value
+            data = await orch.rt.business.load(business_id) or known
+            goal = args.get("goal")
+            if goal not in ("test_idea","price_offer","more_customers","business_risks"):
+                return {"error":"Choose an available research service."}
+            answers = first_value.known_answers(goal,data) or {}
+            body_in = goal_router.QuickCheckIn(answers=answers)
+            quote = await goal_router.quick_check_premium_quote(business_id,goal,body_in,user)
+            if not quote.get("allowed"):
+                return {"final":{"kind":"answer","conversational":True,"message":(quote.get("gate") or {}).get("message") or "This research isn't available on your current plan or credit balance.","actions":[]}}
+            price = int(quote.get("max") or quote.get("cost") or 0)
+            pending = (data.get("agent_research_quotes") or {}).get(str(user["id"])) or {}
+            fingerprint = json.dumps(answers,sort_keys=True,default=str)
+            if not args.get("confirmed") or pending.get("goal") != goal or pending.get("price") != price or pending.get("answers") != fingerprint:
+                message = f"I can research comparable services, prices and demand using your saved information. {'This is free.' if price==0 else f'This costs up to {price} credits.'} Start research?"
+                def remember(d):
+                    d.setdefault("agent_research_quotes",{})[str(user["id"])]={"goal":goal,"price":price,"answers":fingerprint,"message":message}
+                await orch.rt.business.mutate(business_id,remember)
+                return {"final":{"kind":"answer","conversational":True,"credit_free":True,"message":message,
+                    "actions":[{"label":"Start research","kind":"explain","prompt":"Yes, start"},{"label":"Not now","kind":"explain","prompt":"Not now"}]}}
+            await orch.rt.business.mutate(business_id,lambda d:d.setdefault("agent_research_quotes",{}).pop(str(user["id"]),None))
+            result = await goal_router.quick_check_premium(business_id,goal,body_in,user)
+            research_run = result.get("research") or {}
+            if not result.get("started"):
+                return {"final":{"kind":"answer","conversational":True,"message":(result.get("gate") or {}).get("message") or "Research couldn't start. Nothing was charged.","actions":[]}}
+            if research_run.get("status") not in ("review","adopted"):
+                return {"final":{"kind":"answer","conversational":True,"message":"The research did not finish successfully. Your saved business information is intact.","actions":[]}}
+            from app.modules.readiness.materials import readable_value
+            findings=[]
+            for item in research_run.get("items") or []:
+                description=readable_value(item.get("text") or item.get("value") or item.get("summary") or "")
+                label=str(item.get("label") or item.get("title") or "Finding")
+                if description:
+                    findings.append(f"{label}: {description}")
+                for source in item.get("sources") or []:
+                    if isinstance(source,dict) and str(source.get("url") or "").startswith(("https://","http://")):
+                        findings.append(f"[{source.get('title') or 'Source'}]({source['url']})")
+            message="Research finished. " + ("Here are the saved findings for your review:\n\n" + "\n\n".join(findings) if findings else "No verified findings were saved from this search.")
+            return {"completed":True,"final":{"kind":"answer","conversational":True,"credit_free":True,"message":message,"actions":[]}}
         if name in ("create_invoice", "create_quote"):
             data = await orch.rt.business.load(business_id) or known
             return await _document(orch, user, business_id, data, args, quote=name == "create_quote")

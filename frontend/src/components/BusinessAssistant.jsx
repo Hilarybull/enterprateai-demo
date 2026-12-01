@@ -444,13 +444,14 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       if (Number.isNaN(d.getTime())) { say("Which date? For example 30/11/2026, or pick one.", chipsFor(f, a.values)); return; }
       value = d.toISOString().slice(0, 10);
     } else if (f.type === "line_items") {
-      if (/^that'?s all$|^done$|^no(thing)? (more|else)$/i.test(t)) {
+      if (/^(?:that'?s all|that is all|all done|done|nothing (?:more|else)|no more|no(?:,? thanks)?|finish|go ahead|create (?:it|the invoice|the quote))(?:[,;.!\s]+(?:please|thanks|thank you|create it|go ahead|finish|prepare it))*[,;.!\s]*$/i.test(t.replace(/[’‘]/g,"'"))) {
         const checked = checkLines(f, a.values[f.key] || []);
         if (checked.error) { say(checked.error, chipsFor(f, a.values)); return; }
+        a.filled.add(f.key);
         a.at += 1; askTaskNext(); return;
       }
       const waiting = (a.values[f.key] || []).find((r) => !(Number(r.unit_price) > 0));
-      const amount = /^\s*(?:[£$€₦]\s*)?(\d[\d,]*(?:\.\d+)?)\s*(k)?\s*(?:each|ea|per\s+\w+)?\s*$/i.exec(t);
+      const amount = /^\s*(?:(?:it(?:'s| is)|the price is|price(?: is)?|at)\s*)?(?:(?:[£$€₦]|NGN|GBP|USD|EUR)\s*)?(\d[\d,]*(?:\.\d+)?)\s*(k)?\s*(?:naira|pounds?|dollars?|euros?)?\s*(?:each|ea|per\s+\w+)?[.!\s]*$/i.exec(t.replace(/[’‘]/g,"'"));
       if (waiting && amount) {
         waiting.unit_price = Number(amount[1].replace(/,/g, "")) * (amount[2] ? 1000 : 1);
         if ((a.values[f.key] || []).some((r) => !(Number(r.unit_price) > 0))) { askTaskNext(); return; }
