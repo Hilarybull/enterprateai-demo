@@ -199,7 +199,7 @@ async def status(orch, user, business_id, job_id):
         if recovered:
             return {"state":"complete","result":recovered,**context}
         return {"state": "failed", "message": job.get("message") or "The reply was interrupted. Your message is saved; please try again.", **context}
-    return {"state": "pending", **context}
+    return {"state": "pending", **context, **({"progress": job["progress"]} if job.get("progress") else {})}
 
 
 async def status_for_request(orch, user, business_id, request_id):

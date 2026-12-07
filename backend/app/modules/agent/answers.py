@@ -97,6 +97,50 @@ def records_kind(text: str) -> str | None:
     return next((k for k, rx in _KINDS if rx.search(t)), None)
 
 
+_ONE_DOC = re.compile(r"\b(invoice|quotation|quote)\s*(?:#|no\.?|number)?\s*([A-Z]{0,5}-?\d{1,8})\b", re.I)
+
+
+def document_asked(text: str) -> tuple[str, str] | None:
+    """("invoices" | "quotations", number) for "show invoice 105" / "open quote Q-12"; None otherwise."""
+    t = str(text or "")
+    m = _ONE_DOC.search(t)
+    if not m or not (_ASKS.search(t) or re.match(r"^\s*(?:show|open|find|view|get|pull up|look up)\b", t, re.I)):
+        return None
+    return ("invoices" if m.group(1).lower() == "invoice" else "quotations"), m.group(2)
+
+
+def document_answer(kind: str, number: str, data: dict) -> dict:
+    """One invoice or quotation by its number, from the records (an authorised retrieval: nothing is changed); said plainly
+    when there is no such document."""
+    cur = bz.currency_of(data)
+    docs = [d for d in ((data.get("financials") or {}).get("invoices") if kind == "invoices" else bz.quotes_of(data)) or [] if isinstance(d, dict) and not d.get("archived")]
+    word = "invoice" if kind == "invoices" else "quotation"
+    digits = re.sub(r"\D", "", number).lstrip("0")
+
+    def ref_of(d):
+        return str(d.get("reference") or d.get("number") or d.get("invoice_number") or "")
+    hit = next((d for d in docs if ref_of(d).lower() == number.lower()), None) \
+        or next((d for d in docs if digits and re.sub(r"\D", "", ref_of(d)).lstrip("0") == digits), None)
+    page = "/operations?tab=Sales&sub=Invoices" if kind == "invoices" else "/operations?tab=Sales&sub=Quotations"
+    if not hit:
+        refs = ", ".join(ref_of(d) for d in docs[:6] if ref_of(d))
+        return {"topic": "records", "message": f"I can't find {word} {number} in your records."
+                + (f" You have {len(docs)} {word}{'s' if len(docs) != 1 else ''}" + (f": {refs}." if refs else ".") if docs else f" You have no {word}s yet."),
+                "evidence": [], "actions": [{"label": f"Open your {word}s", "to": page}], "source": "Based on your records."}
+    ref = ref_of(hit) or number
+    owed = bz.invoice_outstanding(hit) if kind == "invoices" else None
+    parts = [f"**{ref}** for {hit.get('customer_name') or 'a customer'}: {fmt_money(bz.invoice_total(hit), bz.doc_currency(hit, cur))}",
+             f"status {bz.status_of(hit) or 'draft'}"]
+    if hit.get("issued_at") or hit.get("issue_date"):
+        parts.append(f"issued {str(hit.get('issued_at') or hit.get('issue_date'))[:10]}")
+    if hit.get("due_date"):
+        parts.append(f"due {str(hit['due_date'])[:10]}")
+    if owed:
+        parts.append(f"{fmt_money(owed, bz.doc_currency(hit, cur))} still to pay")
+    return {"topic": "records", "message": ", ".join(parts) + ".", "evidence": [], "record": {"kind": word, "id": hit.get("id"), "reference": ref},
+            "actions": [{"label": f"Open {ref}", "to": page}], "source": "Based on your records."}
+
+
 def records_answer(kind: str, data: dict) -> dict:
     cur = bz.currency_of(data)
     fin = data.get("financials") or {}

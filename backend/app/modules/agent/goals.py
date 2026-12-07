@@ -270,12 +270,19 @@ VAT_BY_CURRENCY = {"GBP": 20, "EUR": 20, "NGN": 7.5, "USD": 0}
 
 
 def _document_questions(noun: str, what: str) -> list[dict]:
+    # An invoice line needs its delivery cost (the invoice cost rule, sales_costs.py, 30 Nov): asked here with the rest, so the
+    # draft is ready on the dashboard with no form left (First-Value PRD 6.1). 0 is the answer for your own time.
+    # Stated, like the due date: none (your own time) unless the owner adds one.
+    cost = [_f("unit_cost", "No delivery cost for this (your own time). Want to add one?", "number", default=0, q=6, noun="delivery cost",
+               chips=[{"value": 0, "label": "None"}],
+               hint="What one costs you to deliver, for your margin. It is never shown to the customer.")] if noun == "invoice" else []
     return [
         _f("customer", "Who is it for?", "text", required=True, q=1, noun="customer"),
         _f("customer_email", "What is their email address?", "email", required=True, unsure=_LATER, unsure_value="", q=2, noun="email"),
         _f("item", what, "text", required=True, q=3, noun="what it is for"),
         _f("quantity", "How many?", "number", default=1, q=4, noun="quantity", chips=[{"value": n, "label": str(n)} for n in (1, 2, 5, 10)]),
         _money("amount", "What price for each?", required=True, q=4, noun="price"),
+        *cost,
         _f("vat_rate", "Do you charge VAT on this?", "number", required=True, q=5, noun="VAT", chips=_VAT_CHIPS, suffix="%"),
         _f("due_days", f"Due in 14 days. Want a different date?" if noun == "invoice" else "Valid for 30 days. Want a different period?", "number",
            default=14 if noun == "invoice" else 30, q=6, noun="due date" if noun == "invoice" else "validity",
@@ -2009,6 +2016,10 @@ def _answers_for_task(session: dict) -> dict:
     if a.get("item") and isinstance(a.get("amount"), (int, float)):
         qty = a.get("quantity") if isinstance(a.get("quantity"), (int, float)) and a.get("quantity") > 0 else 1
         out["items"] = [{"name": str(a["item"]), "quantity": qty, "unit_price": a["amount"]}]
+        if session.get("goal_key") == "create_invoice":
+            # its delivery cost as stated on the form (none unless the owner added one); a supplier is linked later from the invoice
+            cost = float(a["unit_cost"]) if isinstance(a.get("unit_cost"), (int, float)) and a["unit_cost"] >= 0 else 0.0
+            out["items"][0].update(unit_cost=cost, cost_known=True, **({"supplier_link": "later"} if cost > 0 else {}))
     if isinstance(a.get("vat_rate"), (int, float)):
         out["vat_rate"] = a["vat_rate"]
     # The currency the owner priced it in ("£500"), carried to the document (the owner's QA, 20 Oct: £500 became ₦500).

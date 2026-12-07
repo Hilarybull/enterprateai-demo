@@ -1041,6 +1041,24 @@ async def build_invoice_payload(tc: ToolContext, a: dict) -> tuple[dict, str]:
         raise ToolStop("missing_pricing", "The invoice has no priced items.")
     if not bz.parse_day(inv.get("due_date")):
         raise ToolStop("missing_due_date", "The invoice has no due date.")
+    products = ((data.get("catalogue") or {}).get("products") or [])
+    stock_alerts = []
+    for line in (inv.get("line_items") or inv.get("items") or []):
+        product_id = line.get("product_id")
+        product = next((item for item in products if product_id and str(item.get("id")) == str(product_id)), None)
+        if not product or product.get("type") != "product" or product.get("stock_quantity") is None:
+            continue
+        quantity = float(line.get("qty") or line.get("quantity") or 0)
+        available = float(product.get("stock_quantity") or 0)
+        if quantity > available:
+            raise ToolStop("insufficient_stock", f"This invoice needs {quantity:g} {product.get('name')}, but only {available:g} are in stock. Update the stock or edit the invoice before sending it.")
+        remaining = available - quantity
+        reorder_point = float(product.get("reorder_point") or 0)
+        if remaining <= reorder_point:
+            vendor_id = product.get("preferred_vendor_id")
+            vendor_name = next((vendor.get("name") for vendor in ((data.get("catalogue") or {}).get("vendors") or []) if str(vendor.get("id")) == str(vendor_id)), None)
+            stock_alerts.append({"product": product.get("name"), "remaining": remaining,
+                                 "reorder_point": reorder_point, "vendor_name": vendor_name})
     company = _sender(tc, data)
     ref = inv.get("reference") or inv.get("invoice_number") or inv["id"][:8]
     quote = bz.find(bz.quotes_of(data), inv.get("quote_id")) if inv.get("quote_id") else None
@@ -1054,11 +1072,28 @@ async def build_invoice_payload(tc: ToolContext, a: dict) -> tuple[dict, str]:
         # Material differences from the accepted quotation are surfaced for review, never hidden.
         "quote_total": quote_total,
         "differs_from_quote": bool(quote_total is not None and abs(quote_total - amounts["total"]) > 0.005),
+        "stock_alerts": stock_alerts,
     }
     return payload, f"Send invoice {ref} to {payload['customer_name']}"
 
 
 async def send_invoice(tc: ToolContext, p: dict) -> dict:
+    # Recheck quantities immediately before any email, because approval may be delayed
+    # while another sale reduces stock.
+    fresh = await tc.data(fresh=True)
+    invoice = bz.find((fresh.get("financials") or {}).get("invoices") or [], p["invoice_id"])
+    products = ((fresh.get("catalogue") or {}).get("products") or [])
+    stock_deductions = []
+    if invoice:
+        for line in (invoice.get("line_items") or invoice.get("items") or []):
+            product = next((item for item in products if line.get("product_id") and str(item.get("id")) == str(line.get("product_id"))), None)
+            if not product or product.get("type") != "product" or product.get("stock_quantity") is None:
+                continue
+            quantity = float(line.get("qty") or line.get("quantity") or 0)
+            available = float(product.get("stock_quantity") or 0)
+            if quantity > available:
+                raise ToolStop("insufficient_stock", f"This invoice needs {quantity:g} {product.get('name')}, but only {available:g} are in stock. Update the stock or edit the invoice before sending it.")
+            stock_deductions.append((str(product.get("id")), quantity))
     mail = docs.with_link(docs.invoice_email(p), "View invoice online", await _online(tc, "invoice", p))
     res = await tc.deliver(to_email=p["to_email"], subject=mail["subject"], text=mail["text"], html=mail["html"],
                                  sender_name=p["company"], reply_to=p.get("reply_to"))
@@ -1075,6 +1110,12 @@ async def send_invoice(tc: ToolContext, p: dict) -> dict:
         inv = bz.find(bz.records(d, "invoices"), p["invoice_id"])
         if inv and bz.status_of(inv) == "draft":
             inv.update({"status": "sent", "sent_at": now, "sent_to": p["to_email"], "updated_at": now})
+            catalogue_products = (d.setdefault("catalogue", {})).setdefault("products", [])
+            for product_id, quantity in stock_deductions:
+                product = next((item for item in catalogue_products if str(item.get("id")) == product_id), None)
+                if product and product.get("stock_quantity") is not None:
+                    product["stock_quantity"] = max(0, float(product.get("stock_quantity") or 0) - quantity)
+                    product["updated_at"] = now
 
     await tc.mutate(_apply)
     return {"sent_to": p["to_email"], "message_id": res.get("message_id"), "reference": p["reference"]}

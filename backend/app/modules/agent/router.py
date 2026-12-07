@@ -217,6 +217,9 @@ def _public_run_body(run: dict, no_dashes) -> dict:
         # C2: a task that ended with nothing to do (refused, or no data to work from) is its own state, never "Completed".
         # P2.18: what an automatic task spent, said in Recently Completed ("… · 2 credits"); a task the owner asked for is priced up front.
         **({"credits_used": _auto_spent(run)} if _auto_spent(run) else {}),
+        # Agent audit G7: a task skipped because the data it needs is missing is "not done: needs information", never "Completed"
+        "needs_information": bool(run.get("status") == "succeeded" and (state.get("outcome") or {}).get("skipped")
+                                  and (state.get("outcome") or {}).get("reason") in NEEDS_INFORMATION),
         "display_status": "nothing_to_do" if run.get("status") == "succeeded" and (state.get("outcome") or {}).get("skipped")
         else "waiting_for_review" if run.get("status") == "succeeded" and (state.get("draft") or {}).get("status") == "pending" else run.get("status"),
         "delivery_question": {k: (state.get("delivery_question") or {}).get(k) for k in ("tool", "to", "first_attempt_at")}
@@ -227,6 +230,8 @@ def _public_run_body(run: dict, no_dashes) -> dict:
 
 
 OFFER_TOOLS = ("send_invoice", "send_quotation", "send_receipt", "send_proposal")
+# Skipped because something the task needs isn't on record (its outcome's reason): the owner can supply it
+NEEDS_INFORMATION = {"no_costs", "no_revenue", "customer_not_found", "no_data", "insufficient_data", "no_invoices", "no_expenses"}
 
 
 def _catalogue_offer(run: dict, approval: dict | None, record: dict) -> list[dict]:
@@ -585,6 +590,20 @@ async def agent_reply_by_request(business_id: str, request_id: str, user=Depends
 async def stop_agent_reply(business_id: str, request_id: str, user=Depends(get_current_user)):
     from app.modules.agent import reply_jobs
     return await reply_jobs.stop(get_orchestrator(), user, business_id, request_id)
+
+
+@router.get("/businesses/{business_id}/agent/survival")
+async def survival_check(business_id: str, user=Depends(get_current_user)):
+    """The survival risk early warning (survival.py), worked out now, with the alerts raised in the background when it got worse."""
+    orch = get_orchestrator()
+    try:
+        await orch.actor_for(user["id"], business_id, user.get("email"))
+    except AccessDenied as e:
+        raise _denied(e)
+    from app.modules.agent import survival
+    data = await orch.rt.business.load(business_id) or {}
+    got = survival.assess(data, orch.rt.clock().date(), await orch.rt.store.get_policy(business_id) or {})
+    return {**got, "alerts": list(reversed(data.get("agent_alerts") or []))[:20]}
 
 
 @router.get("/businesses/{business_id}/agent/readiness-items/{topic}/{case_id}")
@@ -1125,6 +1144,14 @@ async def submit_request(body: AgentRequestIn, user=Depends(get_current_user)):
         # The one Agent conversation (the owner, 31 Oct), behind its switch: the Agent Centre and the dashboard's chat. It answers,
         # or assigns the work to a module; a module that keeps its own flow (funding, launch, documents) carries on below.
         from app.modules.agent import conductor
+        # The coordinating agent (agent audit step 2): a message with several tasks is planned, assigned to the specialists
+        # and run in order with one combined reply; tasks only it handles (health check, hiring, record gaps...) too.
+        # One ordinary task carries on to the specialist routes below.
+        if body.page != "procurement" and not isinstance((body.params or {}).get("readiness_item"), dict):
+            from app.modules.agent import coordinator
+            coordinated = await coordinator.maybe_handle(get_orchestrator(), user, body, known)
+            if coordinated is not None:
+                return _result(coordinated)
         from app.modules.agent import procurement
         if procurement.should_route(body, conductor._thread(known, user["id"])):
             return _result(await procurement.run(get_orchestrator(), user, body, known))
@@ -1318,6 +1345,20 @@ async def submit_request(body: AgentRequestIn, user=Depends(get_current_user)):
                 talked = {**talked, "actions": actions}
             if talked:
                 return _result(talked)
+            if topic == "risks":
+                # No model reply: Agent 7 answers from the records (agent audit 04), the same check's page one click away.
+                # Rules only, never a second composer.
+                try:
+                    from app.modules.agent import analysis
+                    orch_now = get_orchestrator()
+                    data_now = await orch_now.visible_data(body.business_id)
+                    today_now = orch_now.rt.clock().date()
+                    register = analysis.risk_register(data_now, {}, today_now)
+                    return _result({"kind": "answer", "conversational": True, "message": register["message"],
+                                    "risks": register["data"], "specialist": {"agent": 7, "name": "Business Intelligence & Simulation"},
+                                    "actions": [{"label": "View saved check", "to": converse_check.PAGE[topic]}]})
+                except Exception:      # noqa: BLE001 - the plain message below still answers
+                    logger.warning("risk register unavailable for %s", body.business_id, exc_info=True)
             if topic in converse_check.GOALS:
                 # A specialist outage must not spawn a second composer in the main conversation.
                 return _result({"kind": "answer", "conversational": True,
@@ -2943,6 +2984,12 @@ async def _scheduler_loop(interval_s: int) -> None:
             if passes % 12 == 0:      # about hourly: an invoice becomes overdue without any record changing
                 from app.modules.agent import autostart
                 await autostart.sweep_all(get_orchestrator())
+            if passes % 288 == 1:      # soon after start, then about daily: every workspace's survival check, because payday
+                # getting closer is a risk no record change reveals (survival.watch_all; a workspace checked today is skipped)
+                from app.modules.agent import survival
+                checked = await survival.watch_all(get_orchestrator())
+                if checked:
+                    logger.info("daily survival pass checked %s workspace(s)", checked)
         except asyncio.CancelledError:
             raise
         except Exception as e:      # noqa: BLE001 - never let the loop die

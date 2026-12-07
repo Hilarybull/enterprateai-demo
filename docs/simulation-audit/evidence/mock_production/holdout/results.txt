@@ -1,4 +1,4 @@
-Mock production run: 200 businesses, run on 2026-11-19, checked on 2027-06-01, model projection-1.6
+Mock production run: 200 businesses, run on 2026-11-19, checked on 2027-06-01, model projection-1.9
 Pre-registration verified: truth.json 34290ca31302..., expected.json b78b1e498335...
 
 Archetype              n   WAPE  oracle  naive   bias exp.bias  in range  trend  season

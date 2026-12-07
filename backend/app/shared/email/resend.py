@@ -502,6 +502,27 @@ async def send_proposal_request_invite_email(
     )
 
 
+async def send_rfq_received_email(
+    *, to_email: str, sender_name: str, sender_email: str, supplier_name: str,
+    request_title: str, request_message: str, inbox_url: str, idempotency_key: str,
+) -> EmailDeliveryResult:
+    """Notify a listed supplier by email after the buyer explicitly sends an RFQ."""
+    subject = f"New request for quotation from {sender_name} — {request_title}"
+    text_content = (f"{sender_name} sent {supplier_name} a request for quotation.\n\n"
+                    f"{request_title}\n\n{request_message}\n\n"
+                    f"Open your EnterprateAI inbox to review and respond: {inbox_url}" + _FOOTER_TEXT)
+    html_content = (
+        "<div style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;line-height:1.6;color:#0f172a;max-width:560px;margin:0 auto;padding:24px 16px;\">"
+        f"<h2 style=\"font-size:19px;\">New request for quotation</h2><p><strong>{escape(sender_name)}</strong> sent a request to <strong>{escape(supplier_name)}</strong>.</p>"
+        f"<h3>{escape(request_title)}</h3><p style=\"white-space:pre-wrap;\">{escape(request_message)}</p>"
+        f"{email_button(inbox_url, 'Review request')}" + _FOOTER_HTML + "</div>")
+    return await send_email_via_resend(to_email=to_email, subject=subject, text_content=text_content,
+        html_content=html_content, sender_name=sender_name, reply_to_email=sender_email,
+        idempotency_key=idempotency_key, kind="rfq_received",
+        values={"sender_name": sender_name, "supplier_name": supplier_name, "request_title": request_title,
+                "request_message": request_message, "link": inbox_url})
+
+
 async def send_document_share_email(
     *,
     to_email: str,

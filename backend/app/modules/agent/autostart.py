@@ -330,6 +330,11 @@ async def sweep(orch, business_id: str, limit: int = MAX_PER_SWEEP, visit: bool 
 
 async def _sweep(orch, business_id: str, limit: int, visit: bool, related: set | None = None) -> list[dict]:
     policy = await orch.rt.store.get_policy(business_id)
+    try:      # survival risk early warning: free, read-only, re-checked whenever records change (survival.py)
+        from app.modules.agent import survival
+        await survival.watch(orch, business_id)
+    except Exception:      # noqa: BLE001
+        logger.warning("survival check failed for %s", business_id, exc_info=True)
     try:      # housekeeping that applies whether or not automatic starting is on
         await orch.close_unanswered(await orch.rt.store.list_runs(business_id, limit=500))
         await orch.close_duplicates(await orch.rt.store.list_runs(business_id, limit=500))

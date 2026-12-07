@@ -75,7 +75,7 @@ export default function QuickCheckPage() {
   const {goal}=useParams();
   const [params]=useSearchParams();
   const words={pricing:"Help me price my product or service",customers:"Help me win more customers",risks:"Review my business risks",funding:"Help me get funding",launch:"Help me prepare my launch",idea:"Validate my business idea"};
-  if(words[goal] && params.get("view")!=="full") return <Navigate replace to={`/agent?chat=${encodeURIComponent(params.get("chat") || words[goal])}`}/>;
+  if(words[goal] && params.get("view")!=="full") return <Navigate replace to={`/agent?chat=${encodeURIComponent(params.get("chat") || params.get("said") || words[goal])}`}/>;
   return <QuickCheckDetails/>;
 }
 

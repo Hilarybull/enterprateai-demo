@@ -13,7 +13,7 @@ import ThinkingProgress from "./agent/ThinkingProgress";
 import ReadinessTasks from "./agent/ReadinessTasks";
 import {relatedServices} from "../lib/readinessApprovalReply";
 import FundingOptions from "./agent/FundingOptions";
-import { pendingAgentReply, resumeAgentReply, stopAgentReply } from "../lib/agent";
+import { pendingAgentReply, progressText, resumeAgentReply, stopAgentReply } from "../lib/agent";
 import { PostponeChoice, PreviewCard, SLOW, ScenarioCard, SegmentsCard, chatActions, said as sayDone } from "./agent/ChatActions";
 import { askFor, questionDefault, questionIsEmpty, questionNormalize, questionSummary, shows, useTaskFlow } from "./agent/TaskFlow";
 import { checkLines, linesFromText, Modal } from "./agent/AgentBits";
@@ -294,6 +294,13 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   // A task started from the chat stays in the chat: its questions open in a dialog over the page,
   // and what happens next is said here as a message. Its own page opens only from "See details".
   const [working, setWorking] = useState(false);
+  const [progress, setProgress] = useState("");      // the coordinator's progress through a message's tasks (agent audit 04)
+  useEffect(() => {
+    const seen = (e) => { if (e.detail?.businessId === bizId) setProgress(progressText(e.detail.progress)); };
+    window.addEventListener("ea:agent:progress", seen);
+    return () => window.removeEventListener("ea:agent:progress", seen);
+  }, [bizId]);
+  useEffect(() => { if (!loading && !working) setProgress(""); }, [loading, working]);      // a finished reply shows no old progress
   const trackedRun = useRef(null);
   const flow = useTaskFlow({
     say: (reply) => {
@@ -1176,7 +1183,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         )))}
         {loading || working ? (
           <div className="flex min-w-0 items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-50"><Spark /></span>
-            <div className="min-w-0 flex-1 pt-1"><ThinkingProgress label={working && !loading ? "Working on it…" : "Thinking…"} /></div></div>
+            <div className="min-w-0 flex-1 pt-1"><ThinkingProgress label={working && !loading ? "Working on it…" : "Thinking…"} detail={progress || undefined} /></div></div>
         ) : null}
         {flow.element}
       </div>

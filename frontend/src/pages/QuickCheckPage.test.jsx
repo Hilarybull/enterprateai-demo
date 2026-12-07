@@ -1,6 +1,6 @@
 // The owner's mockups, 27 Oct: Idea Validation opens on its Assistant, with the check, its research and the catalogue beside it.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("../components/readiness/IdeaAssistant", () => ({ default: () => <div data-idea-assistant>assistant</div> }));
@@ -13,45 +13,52 @@ import QuickCheckPage from "./QuickCheckPage";
 import { useWorkspaceStore } from "../store/workspace";
 
 afterEach(cleanup);
-const at = (path) => render(<MemoryRouter initialEntries={[path]}><Routes><Route path="/check/:goal" element={<QuickCheckPage />} /></Routes></MemoryRouter>);
+function AgentChatMock() {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  return <div data-agent-chat data-chat-prompt={params.get("chat")} />;
+}
+const at = (path) => render(<MemoryRouter initialEntries={[path]}><Routes>
+  <Route path="/check/:goal" element={<QuickCheckPage />} />
+  <Route path="/agent" element={<AgentChatMock />} />
+</Routes></MemoryRouter>);
 
-it("opens the idea on its Assistant, with Assessment, Research and Catalogue tabs", async () => {
+it("opens Idea Validation in the main chat", async () => {
   useWorkspaceStore.setState({ workspaceId: "b1" });
   at("/check/idea");
-  expect(screen.getByRole("heading", { name: "Idea Validation" })).toBeTruthy();
-  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Assistant", "Assessment", "Research", "Catalogue"]);
-  expect(document.querySelector("[data-idea-assistant]")).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: "Assessment" }));
-  await waitFor(() => expect(document.querySelector('[data-quick-check="test_idea"]')).toBeTruthy());      // the quick check until a validation has run
-  fireEvent.click(screen.getByRole("tab", { name: "Research" }));
-  expect(document.querySelector('[data-saved-research="test_idea"]')).toBeTruthy();
+  expect(document.querySelector("[data-agent-chat]")?.getAttribute("data-chat-prompt")).toBe("Validate my business idea");
 });
 
-it("a sentence handed to the check still opens the check", async () => {
+it("hands the user's own sentence to the main chat unchanged", async () => {
   useWorkspaceStore.setState({ workspaceId: "b1" });
   at("/check/idea?said=a%20mobile%20car%20wash");
-  await waitFor(() => expect(document.querySelector('[data-quick-check="test_idea"]')).toBeTruthy());      // the quick check until a validation has run
+  expect(document.querySelector("[data-agent-chat]")?.getAttribute("data-chat-prompt")).toBe("a mobile car wash");
   cleanup();
   at("/check/pricing?said=soap%20bars");
-  expect(document.querySelector('[data-check-assistant="pricing"]').getAttribute("data-said")).toBe("soap bars");      // the check, in its chat
+  expect(document.querySelector("[data-agent-chat]")?.getAttribute("data-chat-prompt")).toBe("soap bars");
 });
 
-it("opens the pricing, customers and risks checks as one chat with the check in it, no Result tab (the owner, 1 Nov)", () => {
+it("opens pricing, customers and risk checks in the main chat, regardless of the old result tab", () => {
   useWorkspaceStore.setState({ workspaceId: "b1" });
   at("/check/pricing?tab=result");
-  expect(screen.queryAllByRole("tab")).toEqual([]);
-  expect(document.querySelector('[data-check-assistant="pricing"]')).toBeTruthy();
+  expect(document.querySelector("[data-agent-chat]")?.getAttribute("data-chat-prompt")).toBe("Help me price my product or service");
+  cleanup();
+  at("/check/customers");
+  expect(document.querySelector("[data-agent-chat]")?.getAttribute("data-chat-prompt")).toBe("Help me win more customers");
+  cleanup();
+  at("/check/risks");
+  expect(document.querySelector("[data-agent-chat]")?.getAttribute("data-chat-prompt")).toBe("Review my business risks");
 });
 
-it("shows the business beside the check's chat, as the case pages do (the owner, 1 Nov)", async () => {
+it("keeps the full pricing check available when explicitly requested", async () => {
   useWorkspaceStore.setState({ workspaceId: "b1" });
-  at("/check/pricing");
-  await waitFor(() => expect(document.querySelector('[data-side-cards="pricing"]')).toBeTruthy());
+  at("/check/pricing?view=full");
+  expect(document.querySelector('[data-check-assistant="pricing"]')).toBeTruthy();
 });
 
 it("the Assessment tab offers Run the idea validation, asked in the Assistant (the owner, 30 Oct)", async () => {
   useWorkspaceStore.setState({ workspaceId: "b1" });
-  at("/check/idea?tab=assessment");
+  at("/check/idea?view=full&tab=assessment");
   const run = await screen.findByRole("button", { name: "Run the idea validation" });
   fireEvent.click(run);
   await waitFor(() => expect(document.querySelector("[data-idea-assistant]")).toBeTruthy());

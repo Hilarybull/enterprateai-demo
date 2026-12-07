@@ -123,7 +123,7 @@ export default function TaskList({ tab, label, count, onBack, loading, empty, wa
     const shown = searchable ? runs.filter((r) => match(`${r.label || r.title} ${r.subtitle || ""}`)) : runs;
     body = shown.length ? (
       <ul className="space-y-2.5" data-task-cards>{shown.map((r) => {
-        const [b, tone] = RUN_BADGE[r.display_status] || RUN_BADGE[r.status] || [r.status_label || "Task", "slate"];
+        const [b, tone] = (r.needs_information && ["Needs information", "amber"]) || RUN_BADGE[r.display_status] || RUN_BADGE[r.status] || [r.status_label || "Task", "slate"];
         return <Row key={r.id} title={r.label || r.title} sub={r.subtitle || r.summary} badge={<Badge label={b} tone={tone} />} when={whenShort(r.created_at)} onOpen={() => onOpenRun(r)} />;
       })}</ul>
     ) : null;

@@ -49,6 +49,22 @@ def test_non_comparable_currency_and_unknown_vat_are_flagged():
     assert evaluation.weighted_score([{"weight": 3}, {"weight": 1}], {"0": {"score": 80}, "1": {"score": 0}}) == 60
 
 
+def test_provisional_score_uses_only_cited_supported_criteria_and_names_a_clear_leader():
+    criteria = [{"text": "Training", "weight": 3}, {"text": "Support", "weight": 1}]
+    state = make_state()
+    state["proposal_evaluations"] = {"request": {"snapshot": evaluation.context(state, "buyer", "request")[2], "suggestions": {
+        "a": {"findings": [{"criterion": 0, "state": "supported", "score": 80}, {"criterion": 1, "state": "supported", "score": 100}]},
+        "b": {"findings": [{"criterion": 0, "state": "supported", "score": 70}, {"criterion": 1, "state": "supported", "score": 75}]},
+    }}}
+    result = evaluation.view(state, "buyer", "request")
+    assert [p["suggested_weighted_score"] for p in result["proposals"]] == [85.0, 71.25]
+    assert result["provisional_leader_id"] == "a"
+    state["proposal_evaluations"]["request"]["suggestions"]["a"]["findings"][1]["state"] = "missing"
+    result = evaluation.view(state, "buyer", "request")
+    assert result["proposals"][0]["supported_criteria"] == 1
+    assert result["provisional_leader_id"] is None
+
+
 def test_review_override_and_stale_inputs_and_failed_model(monkeypatch):
     row = {"data": make_state()}
     async def owned(user_id, workspace_id):

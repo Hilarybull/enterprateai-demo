@@ -25,6 +25,7 @@ KINDS: dict[str, dict[str, Any]] = {
     "task_code": {"label": "Task sign-in code", "description": "The code that saves a task started on the homepage.", "essential": True},
     "workspace_invitation": {"label": "Workspace invitation", "description": "A team member invited to a workspace.", "essential": False},
     "proposal_invite": {"label": "Proposal invitation", "description": "A business invites someone to answer its RFP.", "essential": False},
+    "rfq_received": {"label": "RFQ notification", "description": "Sent to a selected supplier when a buyer sends a request for quotation.", "essential": True},
     "document_share": {"label": "Document shared", "description": "A business shares a document by email.", "essential": True},
     "invoice_share": {"label": "Invoice sent", "description": "A business emails an invoice from Business Operations.", "essential": True},
     "agent_document": {"label": "Sent by the Agent", "description": "Quotes, invoices and documents the Agent sends for a business after the owner approves.", "essential": True},
@@ -69,6 +70,10 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "subject": "{sender_name} invited you to submit a proposal: {request_title}",
         "body": "{sender_name} has invited you to submit a proposal for the following request:\n\n{request_title}\n{request_description}\n\n{requirements}\n\n{link}",
         "button": "View request & apply", "variables": ["sender_name", "request_title", "request_description", "requirements", "link"], "required": ["link"]},
+    "rfq_received": {
+        "subject": "New request for quotation from {sender_name}: {request_title}",
+        "body": "{sender_name} sent {supplier_name} a request for quotation.\n\n{request_title}\n\n{request_message}\n\n{link}",
+        "button": "Review request", "variables": ["sender_name", "supplier_name", "request_title", "request_message", "link"], "required": ["link"]},
     "document_share": {
         "subject": "{sender_label} shared {article} {doc_label} with you",
         "body": "{sender_label} shared {article} {doc_label} with you via {app_name}.\n\nThis link expires in {expires}.\n\n{link}",

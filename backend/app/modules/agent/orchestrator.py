@@ -293,6 +293,10 @@ _EXPORT_ASK = re.compile(r"\b(?:export|download|dump|send|share|email|forward|co
 
 _BACKGROUND: set = set()
 _ADVANCING: set = set()       # tasks being carried on in this process right now
+# This server's name for its claims on runs (store.claim_run): one advance at a time across servers, for up to five minutes
+import os as _os, socket as _socket, uuid as _uuid  # noqa: E401,E402
+LEASE_OWNER = f"{_socket.gethostname()}:{_os.getpid()}:{_uuid.uuid4().hex[:8]}"
+LEASE_SECONDS = 300
 # Writes running alongside the piece of work in hand (see Orchestrator._alongside).
 _WRITES: "contextvars.ContextVar[list | None]" = contextvars.ContextVar("agent_writes", default=None)
 
@@ -920,6 +924,9 @@ class Orchestrator:
 
         if req.raw_input and not req.requested_capability and answers.names_asked(req.raw_input):
             return await self._charged_answer(req, actor, {"kind": "answer", **answers.named_records_answer(answers.names_asked(req.raw_input), await self.visible_data(req.business_id, actor))})
+        if req.raw_input and not req.requested_capability and answers.document_asked(req.raw_input):
+            # "Show invoice 105": that one document, or plainly not found (agent audit 04)
+            return await self._charged_answer(req, actor, {"kind": "answer", **answers.document_answer(*answers.document_asked(req.raw_input), await self.visible_data(req.business_id))})
         if req.raw_input and not req.requested_capability and answers.records_kind(req.raw_input):
             # A question about the records ("how many invoices do I have?") is answered from them, never a task started
             return await self._charged_answer(req, actor, {"kind": "answer", **answers.records_answer(answers.records_kind(req.raw_input), await self.visible_data(req.business_id))})
@@ -1643,6 +1650,13 @@ class Orchestrator:
         Safe to call repeatedly: it always resumes from the last confirmed step (AC-13)."""
         import time
         began = time.perf_counter()
+        nested = run_id in _ADVANCING
+        if not nested:
+            # Several servers: one advances a run at a time (store.claim_run, migration 063); another one leaves it alone
+            now = self.rt.clock()
+            if not await self.rt.store.claim_run(run_id, LEASE_OWNER, now + timedelta(seconds=LEASE_SECONDS), now):
+                logger.info("agent task %s is being advanced by another server", run_id)
+                return await self.rt.store.get_run(run_id)
         _ADVANCING.add(run_id)
         out = None
         try:
@@ -1654,6 +1668,11 @@ class Orchestrator:
                     await work.settle()
         finally:
             _ADVANCING.discard(run_id)
+            if not nested:
+                try:
+                    await self.rt.store.release_run(run_id, LEASE_OWNER)
+                except Exception:      # noqa: BLE001 - the lease expires on its own
+                    logger.info("lease not released for %s", run_id, exc_info=True)
             logger.info("agent task %s advanced in %.2fs: now %s at step %s", run_id, time.perf_counter() - began,
                         (out or {}).get("status"), (out or {}).get("current_step"))
 

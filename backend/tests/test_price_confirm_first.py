@@ -30,3 +30,18 @@ def test_basic_idea_validation_is_free_and_needs_no_confirm_and_comprehensive_sh
     assert out["kind"] == "needs_confirmation" and out["price"] == 25 and out["params"]["depth"] == "comprehensive"
     quick = paid.submit(text="just a quick check of my mobile car wash idea", channel="text", confirmed=False)
     assert quick["kind"] == "needs_confirmation" and quick["price"] == 25 or not paid.meter.charges      # never charged unasked
+
+
+def test_price_confirmation_retains_the_named_idea_and_its_original_conversation():
+    env=Env()
+    text='Validate a new idea: mobile bicycle repairs for commuters in Leeds. This is separate from my consulting business.'
+    history=[{'role':'user','content':'This is for commuters, not corporate consulting clients.'}]
+    quote=env.submit(text=text,capability='idea_validation',confirmed=False,history=history)
+    assert quote['kind']=='needs_confirmation',quote
+    assert quote['request']=={'text':text,'history':history}
+    started=env.submit(text=quote['request']['text'],capability=quote['capability'],params=quote['params'],
+                       history=quote['request']['history'],confirmed=True)
+    task=started['run']
+    assert 'bicycle repairs' in task['state']['answers']['description'].lower()
+    assert task['state']['idea_from_message'] is True
+    assert 'consultant days' not in str(task.get('summary') or '').lower()

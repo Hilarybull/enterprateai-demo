@@ -32,6 +32,24 @@ it('waits for the saved chat before accepting a follow-up after refresh',async()
   expect(sent(/\/agent\/requests$/)[0].body.history.some(message=>message.content==='Invoice for Loken Ltd, £300')).toBe(true);
 });
 
+it('unlocks the composer when the shared pending job finishes before history is restored',async()=>{
+  const pendingKey='ea:agent:pending-reply:ws-2:ada@example.test';
+  sessionStorage.setItem(pendingKey,JSON.stringify({job_id:'finished-elsewhere'}));
+  const original=globalThis.fetch;
+  let finishListing;
+  globalThis.fetch=vi.fn(async(url,init={})=>{
+    if(String(url).endsWith('/agent/chats') && (!init.method || init.method==='GET')) return new Promise(resolve=>{finishListing=()=>resolve(new Response(JSON.stringify({items:[]}),{status:200}));});
+    return original(url,init);
+  });
+  await open();
+  expect(screen.getByText('Restoring your conversation…')).toBeTruthy();
+  sessionStorage.removeItem(pendingKey);
+  await act(async()=>{finishListing();});
+  fireEvent.change(screen.getByPlaceholderText(/Ask EnterprateAI anything/),{target:{value:'Change the draft to £350'}});
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Send',exact:true}).disabled).toBe(false));
+  expect(screen.queryByRole('button',{name:'Stop response'})).toBeNull();
+});
+
 it('opens public tenders over the conversation without navigating away',async()=>{
   replies=[{kind:'answer',conversational:true,message:'Here are your matches.',actions:[{label:'Open Public Tenders',to:'/marketplace?tab=tenders'}]}];
   const original=globalThis.fetch;
@@ -162,6 +180,32 @@ it("keeps the reply score and loads next steps directly without another AI turn"
   expect(calls.some(call => call.path.includes("/agent/readiness-items/funding/funding-1"))).toBe(true);
 });
 
+it("saves a document approval confirmation before showing it, so an immediate refresh retains it",async()=>{
+  replies=[{kind:'answer',message:'Invoice ready',cards:[{type:'preview',item:{run_id:'approval-run',approval_id:'approval-current',title:'Invoice',open:true}}]}];
+  const original=globalThis.fetch;
+  let finishSave, savedMessages;
+  globalThis.fetch=vi.fn(async(url,init={})=>{
+    const path=String(url);
+    if(path.includes('/agent/chat/preview')) return new Response(JSON.stringify({found:true,kind:'send_invoice',approval_id:'approval-current',title:'Invoice',total:350,currency:'GBP'}),{status:200});
+    if(path.endsWith('/approve-without-sending')) return new Response(JSON.stringify({message:'Approved. Not sent: add the customer email.'}),{status:200});
+    if(init.method==='PUT' && /\/agent\/chats\//.test(path)) {
+      const body=JSON.parse(init.body);
+      if(body.messages.some(m=>m.content==='Approved. Not sent: add the customer email.')) {
+        savedMessages=body.messages;
+        return new Promise(resolve=>{finishSave=()=>resolve(new Response(JSON.stringify({id:'chat'}),{status:200}));});
+      }
+    }
+    return original(url,init);
+  });
+  await open(); await ask('Approve this test invoice');
+  fireEvent.click(await screen.findByRole('button',{name:'Approve',exact:true}));
+  await waitFor(()=>expect(finishSave).toBeTypeOf('function'));
+  expect(screen.queryByText('Approved. Not sent: add the customer email.')).toBeNull();
+  expect(savedMessages.at(-1).content).toBe('Approved. Not sent: add the customer email.');
+  await act(async()=>{finishSave();});
+  expect(await screen.findByText('Approved. Not sent: add the customer email.')).toBeTruthy();
+});
+
 it("offers concrete services for eligibility gaps when the agent omitted actions",async()=>{
   replies=[{kind:"answer",conversational:true,message:"Your stock loan is at 65/100. Traction is unfinished. There are no sales or customer enquiries yet. The next step is to test customer demand."}];
   await open(); await ask("Review my funding eligibility");
@@ -246,6 +290,25 @@ it("recovers after refresh using only the original request identifier", async ()
   await open();
   expect(await screen.findByText("Your March deadline is retained.")).toBeTruthy();
   expect(screen.getByText("Loan needed by March")).toBeTruthy();
+  expect(sent(/\/agent\/requests$/)).toHaveLength(0);
+});
+
+it("shows the saved follow-up while its recovered reply is still pending", async () => {
+  sessionStorage.setItem("ea:agent:pending-reply:ws-2:ada@example.test", JSON.stringify({ job_id: "pending-edit" }));
+  const normalFetch = globalThis.fetch;
+  let complete = false;
+  globalThis.fetch = vi.fn(async (url, init = {}) => /\/agent\/replies\/pending-edit$/.test(String(url))
+    ? new Response(JSON.stringify({ state: complete ? "complete" : "pending", job_id: "pending-edit",
+      user_message: "Make that 60 meals instead, with no VAT", chat_id: "original-chat",
+      ...(complete ? { result: { kind: "answer", message: "Your quotation now totals £1,500." } } : {}) }), { status: 200 })
+    : normalFetch(url, init));
+  await open();
+  expect(await screen.findByText("Make that 60 meals instead, with no VAT")).toBeTruthy();
+  expect(screen.getByRole("progressbar")).toBeTruthy();
+  expect(screen.queryByText("Your quotation now totals £1,500.")).toBeNull();
+  complete = true;
+  expect(await screen.findByText("Your quotation now totals £1,500.", {}, { timeout: 4000 })).toBeTruthy();
+  expect(screen.getAllByText("Make that 60 meals instead, with no VAT")).toHaveLength(1);
   expect(sent(/\/agent\/requests$/)).toHaveLength(0);
 });
 
@@ -643,6 +706,22 @@ describe("asking again", () => {
 });
 
 describe("a priced task", () => {
+  it.each(['idea_validation','business_plan_draft','market_size'])("retains the original request when reopening a legacy %s price confirmation",async(capability)=>{
+    localStorage.removeItem('ea_chat_fresh:ws-2');
+    const text='Validate a new idea: mobile bicycle repairs for commuters in Leeds, separate from consulting.';
+    const original=globalThis.fetch;
+    globalThis.fetch=vi.fn(async(url,init={})=>{
+      if(String(url).endsWith('/agent/chats') && (!init.method || init.method==='GET')) return new Response(JSON.stringify({items:[{id:'quoted-chat',at:'2026-12-03T09:00:00Z'}]}),{status:200});
+      if(String(url).endsWith('/agent/chats/quoted-chat') && (!init.method || init.method==='GET')) return new Response(JSON.stringify({id:'quoted-chat',messages:[
+        {role:'user',content:text}, {role:'assistant',content:'It costs 25 credits.',confirm:{capability,params:{depth:'comprehensive'}},prompts:[{label:'Start',prompt:'Start'}]}]}),{status:200});
+      return original(url,init);
+    });
+    await open();
+    fireEvent.click(await screen.findByRole('button',{name:'Start',exact:true}));
+    await waitFor(()=>expect(sent(/\/agent\/requests$/).at(-1)?.body).toMatchObject({capability,text,confirmed:true,source_channel:'text',chat_id:'quoted-chat'}));
+    expect(sent(/\/agent\/requests$/)).toHaveLength(1);
+  });
+
   it("says its price with Start in the chat, and go ahead starts it, confirmed", async () => {
     replies = [{ kind: "needs_confirmation", reason_codes: ["price_confirmation_required"], capability: "business_plan_draft", price: 40, balance: 254,
       params: { existing_plan: "new", purpose: "investors" }, message: "I'll write your business plan, for investors. It costs 40 credits, and you have 254." },
@@ -652,7 +731,7 @@ describe("a priced task", () => {
     expect(await screen.findByRole("button", { name: "Start" })).toBeTruthy();
     await ask("go ahead");
     await waitFor(() => expect(sent(/\/agent\/requests$/).at(-1).body).toMatchObject({ capability: "business_plan_draft", confirmed: true,
-      params: { existing_plan: "new", purpose: "investors" } }));
+      text: "business plan for investors", source_channel: "text", params: { existing_plan: "new", purpose: "investors" } }));
     expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();      // its buttons go once it is answered
   });
 });

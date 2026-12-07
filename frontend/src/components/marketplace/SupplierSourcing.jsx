@@ -292,13 +292,17 @@ export default function SupplierSourcing({ onSaved }) {
             onClick={async () => {
               if (!await confirmDialog("Send this saved quote request to " + supplier.trim() + "?")) return;
               run("send", async () => {
-                await apiRequest("/proposals/sourcing/drafts/" + requestId + "/send-rfq" + scope, "POST", { supplier_slug: supplier.trim() });
-                setSent(true);
+                const result = await apiRequest("/proposals/sourcing/drafts/" + requestId + "/send-rfq" + scope, "POST", { supplier_slug: supplier.trim() });
+                setSent(result || { status: "SENT" });
                 onSaved?.();
               });
             }}>{busy === "send" ? "Sending..." : "Send RFQ to selected supplier"}</button>}
         </div>}
-        {sent && <p role="status" className="text-sm">RFQ sent. <Link className="underline" to="/operations?tab=Procurement&sub=Sent%20RFQs">Open Sent RFQs</Link></p>}
+        {sent && <div role="status" className="space-y-1 text-sm">
+          <p>RFQ delivered to the supplier's EnterprateAI workspace.
+            {sent.email_status === "sent" ? " Email notification sent." : sent.email_status === "failed" ? " Email notification could not be sent; the RFQ remains in their workspace." : " No public email is listed, so no email notification was sent."}
+          </p><Link className="underline" to="/operations?tab=Procurement&sub=Sent%20RFQs">Open Sent RFQs</Link>
+        </div>}
         {saved && kind === "RFP" && !published && <div className="space-y-3">
           {!confirmPublish ? <button type="button" className={primary} disabled={Boolean(busy)}
             onClick={() => setConfirmPublish(true)}>Review and publish RFP</button> : <div role="group" aria-label="Confirm RFP publication" className="space-y-3 rounded-xl border border-brand-200 p-4 dark:border-brand-800">

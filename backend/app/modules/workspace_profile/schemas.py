@@ -77,6 +77,16 @@ class WorkspaceProfile(BaseModel):
     primary_revenue_model: PrimaryRevenueModel | None = None
     key_offering_focus: str | None = Field(default=None, max_length=200)
 
+    # Cash commitments used by the Agent's cash-survival checks. These are optional
+    # profile facts; leaving them unset never blocks other profile updates.
+    payroll_day: int | None = Field(default=None, ge=1, le=31)
+    loan_monthly_repayment: float | None = Field(default=None, ge=0, le=100_000_000)
+    loan_payment_day: int | None = Field(default=None, ge=1, le=31)
+    vat_quarter_end_month: int | None = Field(default=None, ge=1, le=3)
+    tax_payment_amount: float | None = Field(default=None, ge=0, le=100_000_000)
+    tax_payment_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    survival_alert_emails: bool | None = None
+
     @model_validator(mode="after")
     def validate_required_lists(self):
         return self

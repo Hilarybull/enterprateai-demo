@@ -145,6 +145,10 @@ export function resumeAgentReply(businessId, job = pendingAgentReply(businessId)
         job = { ...job, job_id: result.job_id };
         rememberReply(businessId, { job_id: job.job_id, request_id: job.request_id }, storageKey);
       }
+      if (result?.state === "pending" && result.progress && typeof window !== "undefined") {
+        // the coordinator's progress through the tasks of this message (agent audit 04), shown under "Working on it…"
+        window.dispatchEvent(new CustomEvent("ea:agent:progress", { detail: { businessId, progress: result.progress } }));
+      }
       if (result?.state === "complete") { forgetReply(businessId, job, storageKey); return result; }
       if (result?.state === "failed") {
         forgetReply(businessId, job, storageKey);
@@ -406,12 +410,14 @@ export function runStateLabel(run) {
   if (run.display_status === "waiting_for_review") return "Waiting for your review";      // its draft is pending (QA, 15 Oct)      // the Agent is handling it: nothing for the owner to do (QA, 15 Oct)
   if (run.status === "failed") return REASON_LABEL[run.reason_code] || SUBSTATUS_LABEL[run.substatus] || "Needs attention";
   if (run.status === "running" && run.substatus) return SUBSTATUS_LABEL[run.substatus] || "In progress";
+  if (run.needs_information) return "Not done: needs information";      // agent audit G7: missing data is never "Completed" or "Nothing to do"
   if (run.display_status === "nothing_to_do" || (run.status === "succeeded" && run.outcome?.skipped)) return "Nothing to do";      // C2: not "Completed"
   return RUN_STATUS_LABEL[run.status] || run.status;
 }
 
 export function runTone(run) {
   if (!run) return "slate";
+  if (run.needs_information) return "amber";
   if (run.status === "succeeded") return run.outcome?.skipped ? "slate" : "emerald";
   if (run.status === "failed") return "rose";
   if (run.status === "awaiting_approval" || run.substatus === "waiting_for_information") return "amber";
@@ -553,3 +559,21 @@ export function questionOf(fields, params = {}) {
 }
 export const DOES_IT = /^(?:go ahead|do (?:it )?all for me|do it for me|fill (?:it )?all for me|draft the rest|fill the rest|run the idea validation|research (?:it )?for me)\b/i;
 export const doesItFirst = (list) => [...(list || [])].sort((a, b) => Number(DOES_IT.test(String(b.label || ""))) - Number(DOES_IT.test(String(a.label || ""))));
+
+// The survival early warning in the bell (agent/survival.py stores the latest check in survival_watch): only a high or
+// critical risk, until it clears; its id changes when the risk does, so a dismissed one comes back if it gets worse
+export function progressText(progress) {
+  // "2 of 3 tasks done · Agent 3, Create a £1,500 quotation: waiting for your approval"
+  if (!progress?.total) return "";
+  const latest = [...(progress.tasks || [])].reverse().find((t) => t.status && t.status !== "not_started");
+  const words = { done: "done", answered: "answered", waiting_approval: "waiting for your approval", needs_input: "needs your answer",
+                  needs_confirmation: "needs your go-ahead", failed: "failed", not_done: "not done", blocked: "not available" };
+  return `${progress.done} of ${progress.total} tasks done` + (latest ? ` · ${latest.agent ? `Agent ${latest.agent}, ` : ""}${latest.title}: ${words[latest.status] || latest.status}` : "");
+}
+
+export function survivalNotices(data) {
+  const watch = data?.survival_watch;
+  if (!watch || (watch.level !== "high" && watch.level !== "critical")) return [];
+  return [{ id: `${watch.level}-${watch.first_risk?.date || ""}`, _notifType: "survival", level: watch.level,
+            title: watch.title || "Cash may not cover what's due", first_risk: watch.first_risk, gap: watch.gap }];
+}

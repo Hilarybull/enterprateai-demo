@@ -1269,7 +1269,31 @@ def compose_insights(data: dict, policy: dict, now: datetime, *, stage: str, pre
                 evidence=[_ev(a.get("title") or "Approval", f"expires {short_date(a['expires_at'])}, {str(a['expires_at'])[11:16]} UTC") for a in soon[:5]],
                 source="Agent approvals waiting for you"))
 
+    survival_card = None
     if "risk" in families:
+        # Survival risk early warning (survival.py): salaries or bills falling due before the money owed arrives. When it is
+        # high or critical it takes the risk slot ahead of customer concentration: it threatens the business sooner.
+        try:
+            from app.modules.agent import survival
+            sv = survival.assess(data, today, policy)
+        except Exception:      # noqa: BLE001 - the concentration card still shows
+            logger.warning("survival check failed on the dashboard", exc_info=True)
+            sv = {}
+        first = (sv.get("data") or {}).get("first_risk") if sv.get("level") in ("high", "critical") else None
+        if first:
+            recs = (sv.get("data") or {}).get("recommendations") or []
+            survival_card = _card(
+                "risk", 1, "rose",
+                f"{first['label']} of {fmt_money(first['amount'], cur)} due {short_date(first['date'])} may not be covered: "
+                f"cash could be {fmt_money(first['short_by'], cur)} short {sv['data'].get('case') or ''}.".replace(" .", "."),
+                severity="critical" if sv["level"] == "critical" else "high", title="Survival risk",
+                cta={"label": "See what to do", "explain": True},
+                why="Money you're owed may arrive after salaries or bills fall due. Checked over the next 13 weeks from your unpaid "
+                    "invoices (and how late each customer usually pays), bills, employees and usual running costs.",
+                evidence=[_ev(f"Step {i}", r["text"].replace("**", "")) for i, r in enumerate(recs[:4], 1)],
+                source="Unpaid invoices, bills, employees and expenses", as_of=as_of)
+            cards.append(survival_card)
+    if "risk" in families and not survival_card:
         if conc["customer_count"] == 0:
             cards.append(_card(
                 "risk", 5, "rose", "There's no paid or delivered invoice yet, so customer concentration can't be measured.",

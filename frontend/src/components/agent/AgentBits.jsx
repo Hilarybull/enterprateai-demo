@@ -519,6 +519,10 @@ export function ApprovalReview({ approval, lastEdit = null, editedByYou = false 
           This invoice total ({money(p.total)}) is different from the accepted quotation{p.quote_reference ? ` ${p.quote_reference}` : ""} ({money(p.quote_total)}). Check it is what you agreed with the customer.
         </p>
       )}
+      {Array.isArray(p.stock_alerts) && p.stock_alerts.length > 0 && <div role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
+        <strong>Low-stock alert.</strong> Sending this invoice will leave {p.stock_alerts.map((item, index) => <span key={item.product || index}>{index ? ", " : ""}{item.product} at {item.remaining} (reorder point {item.reorder_point})</span>)}.
+        {p.stock_alerts.some(item => item.vendor_name) ? ` Preferred supplier: ${p.stock_alerts.filter(item => item.vendor_name).map(item => item.vendor_name).join(", ")}.` : " Add a preferred supplier in the catalogue to speed up reordering."} You can draft a purchase order from Business Operations → Sales → Sales Ledger.
+      </div>}
       <div className="mt-3 divide-y divide-slate-200/70 dark:divide-slate-700">
         {p.price_text && <Row label="Price" value={<span data-price-text>{p.price_text}</span>} />}
         {p.subtotal != null && <Row label="Subtotal" value={money(p.subtotal)} />}

@@ -200,7 +200,10 @@ export default function CataloguePage() {
     base_price: "",
     cost_of_sales: "",
     discount: "",
-    freight_cost: ""
+    freight_cost: "",
+    stock_quantity: "",
+    reorder_point: "",
+    preferred_vendor_id: ""
   });
   const [customerForm, setCustomerForm] = useState({
     name: "",
@@ -625,7 +628,7 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
   }
 
   function resetProductForm() {
-    setProductForm({ name: "", type: "service", description: "", base_price: "", cost_of_sales: "", discount: "", freight_cost: "" });
+    setProductForm({ name: "", type: "service", description: "", base_price: "", cost_of_sales: "", discount: "", freight_cost: "", stock_quantity: "", reorder_point: "", preferred_vendor_id: "" });
     setEditingProductId(null);
   }
   function resetCustomerForm() {
@@ -662,6 +665,11 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
       cost_of_sales: Number(productForm.cost_of_sales || 0),
       discount: Number(productForm.discount || 0),
       freight_cost: Number(productForm.freight_cost || 0),
+      ...(productForm.type === "product" ? {
+        stock_quantity: Number(productForm.stock_quantity || 0),
+        reorder_point: Number(productForm.reorder_point || 0),
+        preferred_vendor_id: productForm.preferred_vendor_id || null,
+      } : {}),
       marketplace_listed: next.find((p) => p.id === editingProductId)?.marketplace_listed ?? true,
       archived: false,
       updated_at: new Date().toISOString()
@@ -1133,6 +1141,19 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
                 />
               </div>
             </div>
+            {productForm.type === "product" && <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-3 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/40">
+              <label className="block"><span className="ea-label">Quantity in stock</span>
+                <Input type="number" min="0" step="1" value={productForm.stock_quantity} onChange={e => setProductForm(p => ({ ...p, stock_quantity: e.target.value }))} />
+              </label>
+              <label className="block"><span className="ea-label">Reorder when stock reaches</span>
+                <Input type="number" min="0" step="1" value={productForm.reorder_point} onChange={e => setProductForm(p => ({ ...p, reorder_point: e.target.value }))} />
+              </label>
+              <label className="block"><span className="ea-label">Preferred supplier</span>
+                <select className="ea-input" value={productForm.preferred_vendor_id} onChange={e => setProductForm(p => ({ ...p, preferred_vendor_id: e.target.value }))}>
+                  <option value="">Choose later</option>{activeVendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+                </select>
+              </label>
+            </div>}
             <div className="flex flex-wrap gap-2">
               <Button onClick={upsertProduct}>{editingProductId ? "Update product" : "Add product"}</Button>
               {editingProductId ? (
@@ -1194,6 +1215,9 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
                           <div className="mt-0.5 text-xs text-slate-500">
                             {p.price_needed && !(Number(p.base_price) > 0) ? <span className="font-semibold text-amber-700" data-price-needed>Price needed</span> : <>{formatCurrency(p.base_price, p.currency || currency)} base</>} · {formatCurrency(p.cost_of_sales || 0, p.currency || currency)} CoS{p.discount ? ` · ${formatCurrency(p.discount, p.currency || currency)} off` : ""}{p.freight_cost ? ` · ${formatCurrency(p.freight_cost, p.currency || currency)} freight` : ""}
                           </div>
+                          {p.type === "product" && p.stock_quantity != null && <div className={`mt-1 text-xs font-medium ${Number(p.stock_quantity) <= Number(p.reorder_point || 0) ? "text-amber-700" : "text-slate-500"}`}>
+                            Stock {Number(p.stock_quantity)} · reorder at {Number(p.reorder_point || 0)}{Number(p.stock_quantity) <= Number(p.reorder_point || 0) ? " · Reorder needed" : ""}
+                          </div>}
                         </div>
                         <ActionMenu
                           items={[
@@ -1202,7 +1226,7 @@ ${employeeRows !== null ? section("Employees", "Active team members from Master 
                               onClick: () => {
                                 setEditingProductId(p.id);
                                 const profileMatch = !p.description ? profileServices.find((s) => s.service_name?.toLowerCase().trim() === p.name?.toLowerCase().trim()) : null;
-                                setProductForm({ name: p.name, type: p.type, description: p.description || profileMatch?.service_description || "", base_price: String(p.base_price ?? ""), cost_of_sales: String(p.cost_of_sales ?? ""), discount: String(p.discount ?? ""), freight_cost: String(p.freight_cost ?? "") });
+                                setProductForm({ name: p.name, type: p.type, description: p.description || profileMatch?.service_description || "", base_price: String(p.base_price ?? ""), cost_of_sales: String(p.cost_of_sales ?? ""), discount: String(p.discount ?? ""), freight_cost: String(p.freight_cost ?? ""), stock_quantity: String(p.stock_quantity ?? ""), reorder_point: String(p.reorder_point ?? ""), preferred_vendor_id: String(p.preferred_vendor_id ?? "") });
                               },
                             },
                             {

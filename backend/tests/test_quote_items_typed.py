@@ -45,9 +45,8 @@ def test_an_invoice_reads_typed_items_too():
     env = _env()
     asked = env.submit(text="invoice QA Round Six")["run"]
     r = run(env.orch.provide_input(asked["id"], OWNER, {"items": "2 x bookkeeping"}))
-    assert 'items' not in _fields(r), r.get('pending_question')
-    assert 'unit_cost_0' in _fields(r)
-    r = run(env.orch.provide_input(r['id'], OWNER, {'unit_cost_0': 0}))
+    # The catalogue has both its price and an explicitly known zero cost, so the
+    # Agent should retain the typed quantity/name and proceed without asking twice.
     assert r["status"] == "awaiting_approval", r.get("pending_question")
     assert _one(env, r)["payload"]["total"] == 600      # the catalogue's price, nothing invented
 

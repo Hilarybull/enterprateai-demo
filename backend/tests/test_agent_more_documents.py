@@ -262,6 +262,8 @@ def test_a_new_invoice_takes_a_discount_a_due_date_and_a_note_from_the_form():
     asked = env.submit(text="invoice QA Round Six")["run"]
     r = _answer(env, asked, {"items": [{"product_id": "p4", "quantity": 2, "unit_price": 300}], "discount": {"type": "percent", "value": 10},
                              "due_date": "2026-12-01", "notes": "Thank you for your business."})
+    if r.get("pending_question", {}).get("fields", [{}])[0].get("key", "").startswith("unit_cost_"):
+        r = _answer(env, r, {"unit_cost_0": 0, "vendor_0": "none"})
     p = _one(env, r)["payload"]
     assert (p["subtotal"], p["discount_amount"], p["total"], p["due_date"]) == (600, 60, 540, "2026-12-01")
     assert env.fin["invoices"][0]["notes"] == "Thank you for your business."
@@ -270,7 +272,24 @@ def test_a_new_invoice_takes_a_discount_a_due_date_and_a_note_from_the_form():
     asked = other.submit(text="invoice QA Round Six")["run"]
     assert _fields(asked)["due_date"]["default"] == "2026-10-15"
     r = _answer(other, asked, {"items": [{"product_id": "p4", "quantity": 1, "unit_price": 300}], "due_date": "2026-10-15"})
+    if r.get("pending_question", {}).get("fields", [{}])[0].get("key", "").startswith("unit_cost_"):
+        r = _answer(other, r, {"unit_cost_0": 0, "vendor_0": "none"})
     assert _one(other, r)["payload"]["due_date"] == "2026-10-31"
+
+
+def test_sending_a_product_invoice_checks_and_deducts_stock_once_and_warns_at_reorder_point():
+    env = _env()
+    product = next(p for p in env.businesses["A"]["data"]["catalogue"]["products"] if p["id"] == "p4")
+    product.update({"type": "product", "stock_quantity": 3, "reorder_point": 1, "preferred_vendor_id": "v1"})
+    asked = env.submit(text="invoice QA Round Six") ["run"]
+    r = _answer(env, asked, {"items": [{"product_id": "p4", "quantity": 2, "unit_price": 300}]})
+    r = _answer(env, r, {"unit_cost_0": 0, "vendor_0": "none"})
+    approval = _one(env, r)
+    assert approval["payload"]["stock_alerts"] == [{"product": "Bookkeeping", "remaining": 1, "reorder_point": 1, "vendor_name": "Fasthosts"}]
+    env.approve(r)
+    assert next(p for p in env.businesses["A"]["data"]["catalogue"]["products"] if p["id"] == "p4")["stock_quantity"] == 1
+    # An idempotent repeat cannot deduct a second time because the invoice is no longer a draft.
+    assert env.businesses["A"]["data"]["financials"]["invoices"][0]["status"] == "sent"
 
 
 def test_a_new_quotation_takes_a_discount_another_valid_until_date_and_a_note_from_the_form():
@@ -345,7 +364,11 @@ def test_the_agent_centre_lists_every_document_with_its_status_and_whether_its_d
     from app.shared.auth.deps import get_current_user
     env = _env()
     quote = env.submit(text="quote QA Round Six for 2 months bookkeeping")["run"]                    # waiting for approval
-    sent = env.approve(env.submit(text="invoice QA Round Six for 1 month bookkeeping")["run"])       # sent
+    invoice_run = env.submit(text="invoice QA Round Six")["run"]
+    invoice_run = _answer(env, invoice_run, {"items": [{"name": "Bookkeeping", "quantity": 1, "unit_price": 300}]})
+    if invoice_run.get("pending_question", {}).get("fields", [{}])[0].get("key", "").startswith("unit_cost_"):
+        invoice_run = _answer(env, invoice_run, {"unit_cost_0": 0, "vendor_0": "none"})
+    sent = env.approve(invoice_run)                                                                  # sent
     proposal = _answer(env, env.submit(text="write a proposal for QA Round Six for £4,500")["run"], {"solution": "We take over bookkeeping.", "total": 4500})
     po = _answer(env, env.submit(text="raise a purchase order for Fasthosts")["run"], {"items": [{"name": "Server", "quantity": 1, "unit_price": 80}]})
     inv = env.fin["invoices"][0]
@@ -363,7 +386,7 @@ def test_the_agent_centre_lists_every_document_with_its_status_and_whether_its_d
     docs = {d["kind"]: d for d in body["items"]}
     assert set(docs) == {"quotation", "invoice", "proposal", "purchase_order", "credit_note", "receipt"} and body["total"] == 6
     assert {k["key"] for k in body["kinds"]} == {"quotation", "invoice", "contract", "proposal", "purchase_order", "credit_note", "receipt",
-                                                  "funding_pack_draft", "business_plan_draft", "sales_letter_draft"}      # B9: prepared documents too
+                                                  "funding_pack_draft", "business_plan_draft", "sales_letter_draft", "launch_pack_document"}      # B9: prepared documents too
     for kind, task in (("quotation", quote), ("proposal", proposal), ("purchase_order", po), ("credit_note", note)):
         d = docs[kind]
         assert (d["status"], d["status_label"], d["can_edit"], d["run_id"]) == ("awaiting_approval", "Waiting for your approval", True, task["id"]), kind

@@ -422,6 +422,10 @@ export default function LandingPage() {
                 Build a More Resilient<br />Business with <span className="bg-gradient-to-r from-accent-500 to-purple-600 bg-clip-text text-transparent">Intelligence.</span>
               </h1>
               <p {...enter("fadeUp", 2)} className="mt-2 text-base font-bold text-slate-800 sm:text-lg">Plan, operate, sell and grow from one intelligent business workspace.</p>
+              <div {...enter("fadeUp", 2)} className="mx-auto mt-4 flex w-full max-w-2xl flex-col items-center justify-between gap-3 rounded-2xl border border-brand-200 bg-white/90 p-4 shadow-sm sm:flex-row lg:mx-0" data-trial-offer>
+                <div className="text-center sm:text-left"><p className="font-bold text-brand-800">Try every feature free for 14 days</p><p className="mt-0.5 text-sm text-slate-600">200 AI credits included</p></div>
+                <button type="button" onClick={() => goToApp()} className="min-h-11 shrink-0 rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white hover:bg-brand-700">Start free trial</button>
+              </div>
               {/* The way in: say what you want done, pick a business goal, or start a task (PRD-GO-001). The card is as wide as the text column. */}
               <div {...enter("fadeUp", 3)}><GoalLauncherView className="mt-6 w-full md:mt-7 lg:mt-8" flow={goalFlow} onTouch={demo ? () => closeDemo(false) : null} /></div>
               {/* 768 to 1023px: the goal opens right here, under the launcher. (Wider, it is in the right column; narrower, a sheet.) */}

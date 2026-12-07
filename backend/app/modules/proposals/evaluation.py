@@ -120,6 +120,21 @@ def weighted_score(criteria: list[dict], scores: dict) -> float | None:
     return round(sum(scores[str(i)]["score"] * weight for i, weight in enumerate(weights)) / sum(weights), 2)
 
 
+def suggested_weighted_score(criteria: list[dict], suggestion: dict | None) -> tuple[float | None, int]:
+    """A provisional score uses only criterion ratings backed by exact proposal citations."""
+    findings = (suggestion or {}).get("findings") or []
+    by_criterion = {str(item.get("criterion")): item for item in findings if isinstance(item, dict)}
+    eligible = [(index, criterion) for index, criterion in enumerate(criteria)
+                if isinstance(by_criterion.get(str(index), {}).get("score"), int)
+                and by_criterion[str(index)].get("state") == "supported"]
+    weight_total = sum(item.get("weight", 1) for _, item in eligible)
+    if not eligible or not weight_total:
+        return None, len(eligible)
+    score = sum(by_criterion[str(index)]["score"] * criterion.get("weight", 1)
+                for index, criterion in eligible) / weight_total
+    return round(score, 2), len(eligible)
+
+
 def commercial_alignment(proposals: list[dict]) -> dict:
     fields = ("scope", "pricing_basis", "units", "currency", "vat", "exclusions", "timeline")
     if len(proposals) < 2:
@@ -169,8 +184,17 @@ def view(data: dict, workspace_id: str, request_id: str) -> dict:
             "proposals": [{"id": p["id"], "title": p.get("title"), "supplier": p.get("proposer_name"),
                            "attachment_count": len(p.get("attachments") or []) + sum(bool(r.get("attachment")) for r in p.get("requirement_responses") or [] if isinstance(r, dict)),
                            "suggestion": suggestions.get(p["id"]), "confirmed": confirmed.get(p["id"], {}),
-                           "weighted_score": weighted_score(criteria, confirmed.get(p["id"], {}))}
+                           "weighted_score": weighted_score(criteria, confirmed.get(p["id"], {})),
+                           "suggested_weighted_score": suggested_weighted_score(criteria, suggestions.get(p["id"]))[0],
+                           "supported_criteria": suggested_weighted_score(criteria, suggestions.get(p["id"]))[1]}
                           for p in proposals]}
+    complete_suggested = [p for p in result["proposals"] if p["suggested_weighted_score"] is not None and p["supported_criteria"] == len(criteria) and criteria]
+    if len(complete_suggested) == len(result["proposals"]) and complete_suggested:
+        top = max(p["suggested_weighted_score"] for p in complete_suggested)
+        leaders = [p for p in complete_suggested if p["suggested_weighted_score"] == top]
+        result["provisional_leader_id"] = leaders[0]["id"] if len(leaders) == 1 else None
+    else:
+        result["provisional_leader_id"] = None
     flags = commercial_alignment(result["proposals"])
     return {**result, "commercial_flags": flags,
             "comparable_prices": comparable_prices(result["proposals"], flags)}

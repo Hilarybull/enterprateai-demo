@@ -270,28 +270,37 @@ function IntelBox({ message, btnLabel, onBtn }) {
   );
 }
 
-export function TableSection({ title, cols, rows, searchPlaceholder, emptyText = "No data yet", filterValues }) {
+export function TableSection({ title, cols, rows, searchPlaceholder, emptyText = "No data yet", filterValues, sortOptions = [] }) {
   // Search, filter and page are kept in the address under the table's own name, so a refresh or Back keeps your place.
   const slug = String(title || "table").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   const [q, setUrlQ] = useUrlValue(`${slug}.q`);
   const [activeFilter, setUrlFilter] = useUrlValue(`${slug}.filter`);
   const [pageParam, setPageParam] = useUrlValue(`${slug}.page`, "1");
   const [more, setMore] = useState(1);      // phone: "Load more" adds the next page below
+  const [sortBy, setSortBy] = useState(sortOptions[0]?.id || sortOptions[0]?.key || "");
   const setQ = (v) => { setMore(1); setUrlQ(v, { [`${slug}.page`]: "" }); };
   const setActiveFilter = (v) => { setMore(1); setUrlFilter(v, { [`${slug}.page`]: "" }); };
   const [showFilterMenu, setShowFilterMenu] = useState(false);
   let filtered = q ? rows.filter(r => Object.values(r).some(v => typeof v === "string" && v.toLowerCase().includes(q.toLowerCase()))) : rows;
   if (activeFilter) filtered = filtered.filter(r => (r._filter || "").toLowerCase() === activeFilter.toLowerCase());
+  if (sortBy) {
+    const sort = sortOptions.find(option => (option.id || option.key) === sortBy);
+    if (sort) filtered = [...filtered].sort((a, b) => {
+      const av = a._sort?.[sort.key], bv = b._sort?.[sort.key];
+      const result = typeof av === "number" && typeof bv === "number" ? av - bv : String(av ?? "").localeCompare(String(bv ?? ""), undefined, { numeric: true, sensitivity: "base" });
+      return sort.direction === "asc" ? result : -result;
+    });
+  }
   const at = pageSlice(filtered.length, pageParam, more);
   const shownRows = filtered.slice(at.offset, at.offset + at.limit);
   return (
     <div>
       <div className="mb-3 flex items-center justify-between">
         <div className="text-sm font-semibold text-slate-900">{title}</div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <div className="relative">
             <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-            <input value={q} onChange={e => setQ(e.target.value)} placeholder={searchPlaceholder || "Search..."} className="rounded-lg border border-slate-200 bg-white pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300 w-44" />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder={searchPlaceholder || "Search..."} className="w-44 max-w-full rounded-lg border border-slate-200 bg-white pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-300" />
           </div>
           {filterValues && filterValues.length > 0 ? (
             <div className="relative">
@@ -312,6 +321,10 @@ export function TableSection({ title, cols, rows, searchPlaceholder, emptyText =
               )}
             </div>
           ) : null}
+          {sortOptions.length > 0 && <label className="sr-only" htmlFor={`${slug}-sort`}>Sort {title}</label>}
+          {sortOptions.length > 0 && <select id={`${slug}-sort`} aria-label={`Sort ${title}`} value={sortBy} onChange={e => { setMore(1); setPageParam(""); setSortBy(e.target.value); }} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700">
+            {sortOptions.map(option => <option key={option.id || option.key} value={option.id || option.key}>{option.label}</option>)}
+          </select>}
         </div>
       </div>
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
@@ -1917,6 +1930,10 @@ export default function BusinessOperationsPage() {
   const [employees, setEmployees] = useState([]);
   const [vendors, setVendors] = useState([]);
   const [catalogueProducts, setCatalogueProducts] = useState([]);
+  const [salesLedger, setSalesLedger] = useState([]);
+  const [purchaseOrders, setPurchaseOrders] = useState([]);
+  const [saleForm, setSaleForm] = useState({ product_id: "", customer_name: "", reference: "", payment_method: "", quantity: "1", unit_price: "", paid: false, date: todayLocal() });
+  const [saleSaving, setSaleSaving] = useState(false);
   const [recordModal, setRecordModal] = useState(null);
 
   const invoiceRefMap = useMemo(() => buildRefMap(invoices, "INV"), [invoices]);
@@ -2019,6 +2036,8 @@ export default function BusinessOperationsPage() {
     setEmployees(Array.isArray(cat.employees) ? cat.employees : []);
     setVendors(Array.isArray(cat.vendors) ? cat.vendors : []);
     setCatalogueProducts(Array.isArray(cat.products) ? cat.products : []);
+    setSalesLedger(Array.isArray(fin.sales_ledger) ? fin.sales_ledger : []);
+    setPurchaseOrders(Array.isArray(fin.purchase_orders) ? fin.purchase_orders : []);
     setRecordsIn(true);
   }
 
@@ -2267,6 +2286,75 @@ export default function BusinessOperationsPage() {
     }
     wakeAgent(workspaceId);
     refreshWorkspace();
+  }
+
+  async function recordSale(event) {
+    event.preventDefault();
+    const product = catalogueProducts.find(p => String(p.id) === String(saleForm.product_id));
+    const quantity = Number(saleForm.quantity);
+    const unitPrice = Number(saleForm.unit_price);
+    if (!product || !Number.isInteger(quantity) || quantity < 1 || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+      alertDialog("Choose a product, quantity and valid sale price.");
+      return;
+    }
+    const stockTracked = product.type === "product" && product.stock_quantity != null;
+    const available = stockTracked ? Number(product.stock_quantity) || 0 : null;
+    if (stockTracked && quantity > available) {
+      alertDialog(`Only ${available} ${product.name} in stock. Update stock or reduce the sale quantity before recording it.`);
+      return;
+    }
+    const sale = { id: newRecordId(), product_id: product.id, product_name: product.name,
+      customer_name: saleForm.customer_name.trim() || "Walk-in customer", quantity, unit_price: unitPrice,
+      total: Math.round(quantity * unitPrice * 100) / 100, paid: Boolean(saleForm.paid),
+      reference: saleForm.reference.trim(), payment_method: saleForm.payment_method,
+      date: saleForm.date || todayLocal(), paid_at: saleForm.paid ? new Date().toISOString() : null,
+      currency: wsCurrency, recorded_at: new Date().toISOString() };
+    const nextLedger = [sale, ...salesLedger];
+    const nextProducts = stockTracked ? catalogueProducts.map(p => p.id === product.id ? { ...p, stock_quantity: available - quantity, updated_at: new Date().toISOString() } : p) : catalogueProducts;
+    setSaleSaving(true);
+    setSalesLedger(nextLedger);
+    setCatalogueProducts(nextProducts);
+    try {
+      savingRef.current += 1;
+      await apiRequest(`/validation/${workspaceId}`, "PATCH", { data: {
+        financials: { sales_ledger: nextLedger },
+        catalogue: { products: nextProducts, customers, vendors },
+      } });
+      setSaleForm({ product_id: "", customer_name: "", reference: "", payment_method: "", quantity: "1", unit_price: "", paid: false, date: todayLocal() });
+      wakeAgent(workspaceId);
+      refreshWorkspace();
+    } catch (error) {
+      setSalesLedger(salesLedger);
+      setCatalogueProducts(catalogueProducts);
+      alertDialog(agentErrorMessage(error, "The sale could not be saved. Your stock has not been changed."));
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1);
+      setSaleSaving(false);
+    }
+  }
+
+  async function setSalePaid(sale, paid) {
+    const next = salesLedger.map(row => row.id === sale.id ? { ...row, paid, paid_at: paid ? new Date().toISOString() : null } : row);
+    setSalesLedger(next);
+    try {
+      savingRef.current += 1;
+      await apiRequest(`/validation/${workspaceId}`, "PATCH", { data: { financials: { sales_ledger: next } } });
+      wakeAgent(workspaceId);
+    } catch (error) {
+      setSalesLedger(salesLedger);
+      alertDialog(agentErrorMessage(error, "The payment status could not be updated."));
+    } finally { savingRef.current = Math.max(0, savingRef.current - 1); }
+  }
+
+  function draftReorder(product) {
+    const vendor = vendors.find(v => String(v.id) === String(product.preferred_vendor_id));
+    const threshold = Number(product.reorder_point) || 0;
+    const onHand = Number(product.stock_quantity) || 0;
+    const suggestedQty = Math.max(1, threshold * 2 - onHand);
+    const text = `Draft a purchase order for ${vendor?.name || "my preferred supplier"} for ${suggestedQty} ${product.name}. The supplier price is not saved yet, so ask me for the price. Save it for my review; do not send it.`;
+    submitAgentRequest({ businessId: workspaceId, capability: "new_purchase_order", text, sourceChannel: "text" })
+      .then(res => res.run ? navigate(`/agent/runs/${res.run.id}`) : alertDialog(res.message || "The Agent couldn't start the purchase order."))
+      .catch(error => alertDialog(agentErrorMessage(error, "The Agent couldn't start the purchase order.")));
   }
 
   // Disputed / voided / cancelled / credited are recorded by the server (with reason and date),
@@ -2760,9 +2848,10 @@ export default function BusinessOperationsPage() {
   const headerActions = {
     Sales: salesSub === "Receipts" ? null : <button type="button" onClick={() => {
       if (salesSub === "Invoices") openCreate("invoice");
+      else if (salesSub === "Sales Ledger") document.getElementById("record-sale-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
       else openCreate("quote");
-    }} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 transition"><span className="text-lg leading-none">+</span> Create</button>,
-    Procurement: <button type="button" onClick={() => { setProcSub("Proposal Requests"); setReqCreateTrigger(v => v + 1); }} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 transition"><span className="text-lg leading-none">+</span> New Request</button>,
+    }} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 transition"><span className="text-lg leading-none">+</span> {salesSub === "Sales Ledger" ? "Record Sale" : "Create"}</button>,
+    Procurement: <button type="button" onClick={() => { if (procSub === "Purchase Orders") askAgent("new_purchase_order", {}, "business-operations:purchase-order"); else { setProcSub("Proposal Requests"); setReqCreateTrigger(v => v + 1); } }} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 transition"><span className="text-lg leading-none">+</span> {procSub === "Purchase Orders" ? "New Purchase Order" : "New Request"}</button>,
     Contracts: <button type="button" onClick={() => {
       const partyType = contractSub === "Customer Contracts" ? "customer" : contractSub === "Vendor Contracts" ? "vendor" : null;
       openCreate("contract", partyType ? { party_type: partyType } : null);
@@ -2933,7 +3022,7 @@ export default function BusinessOperationsPage() {
         {/* ===== SALES ===== */}
         {activeTab === "Sales" && guarded("Sales", () => (
           <>
-            <SubTabs tabs={["Pipeline", "Quotations", "Invoices", "Receipts"]} active={salesSub} onChange={setSalesSub} />
+            <SubTabs tabs={["Pipeline", "Sales Ledger", "Quotations", "Invoices", "Receipts"]} active={salesSub} onChange={setSalesSub} />
             {salesSub === "Pipeline" && (
               <>
                 <div className="flex gap-3 overflow-x-auto">
@@ -2977,6 +3066,75 @@ export default function BusinessOperationsPage() {
                 />
               </>
             )}
+            {salesSub === "Sales Ledger" && (() => {
+              const lowStock = catalogueProducts.filter(p => p.type === "product" && p.stock_quantity != null
+                && Number(p.stock_quantity) <= Number(p.reorder_point || 0));
+              const paidTotal = salesLedger.filter(s => s.paid).reduce((sum, s) => sum + Number(s.total || 0), 0);
+              const dueTotal = salesLedger.filter(s => !s.paid).reduce((sum, s) => sum + Number(s.total || 0), 0);
+              const selectedProduct = catalogueProducts.find(p => String(p.id) === String(saleForm.product_id));
+              const rows = [...salesLedger].map(sale => ({
+              _sort: { date: sale.date || sale.recorded_at, amount: Number(sale.total || 0), customer: sale.customer_name, item: sale.product_name },
+                Date: fmtDay(sale.date || sale.recorded_at), Customer: sale.customer_name || "Walk-in customer",
+              Reference: sale.reference || "—", Item: sale.product_name || "—", Quantity: Number(sale.quantity || 0),
+                Total: formatCurrency(Number(sale.total || 0), sale.currency || fx.ws),
+              "Payment method": sale.payment_method || "—",
+                Payment: sale.paid ? <StatusPill status="paid" /> : <StatusPill status="pending" />,
+                Action: <button type="button" onClick={() => setSalePaid(sale, !sale.paid)} className="min-h-9 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50">{sale.paid ? "Mark unpaid" : "Mark paid"}</button>,
+              }));
+              return <div className="space-y-4 pt-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <KpiCard icon={IDoc} label="Sales recorded" value={salesLedger.length} numColor="text-indigo-600" iconBg="bg-indigo-50" iconColor="text-indigo-600" />
+                  <KpiCard icon={ICheck} label="Paid revenue" value={fmtMoney(paidTotal)} numColor="text-emerald-600" iconBg="bg-emerald-50" iconColor="text-emerald-600" />
+                  <KpiCard icon={IClock} label="Still to collect" value={fmtMoney(dueTotal)} numColor="text-amber-600" iconBg="bg-amber-50" iconColor="text-amber-600" />
+                </div>
+                {lowStock.length > 0 && <section aria-label="Low stock alerts" className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                  <h3 className="font-semibold text-amber-900">Reorder stock</h3>
+                  {lowStock.map(product => <div key={product.id} className="flex flex-wrap items-center justify-between gap-3 text-sm">
+                    <span className="text-amber-950">{product.name}: {Number(product.stock_quantity)} left (reorder point {Number(product.reorder_point || 0)})</span>
+                    <button type="button" onClick={() => draftReorder(product)} className="min-h-10 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700">Draft purchase order</button>
+                  </div>)}
+                  <p className="text-xs text-amber-800">Purchase orders open in the Agent chat for pricing and review. They are not sent automatically.</p>
+                </section>}
+                <form id="record-sale-form" onSubmit={recordSale} className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
+                  <h3 className="mb-3 font-semibold">Record a sale</h3>
+                  <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+                    <label className="grid gap-1 text-xs font-medium sm:col-span-2">Product or service
+                      <select required className="ea-input" value={saleForm.product_id} onChange={e => { const p = catalogueProducts.find(x => String(x.id) === e.target.value); setSaleForm(s => ({ ...s, product_id: e.target.value, unit_price: p?.base_price != null ? String(p.base_price) : "" })); }}>
+                        <option value="">Choose an item</option>{catalogueProducts.filter(p => !p.archived).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-xs font-medium sm:col-span-2">Customer (optional)
+                      <input className="ea-input" value={saleForm.customer_name} onChange={e => setSaleForm(s => ({ ...s, customer_name: e.target.value }))} placeholder="Walk-in customer" />
+                    </label>
+                    <label className="grid gap-1 text-xs font-medium sm:col-span-2">Receipt or reference (optional)
+                      <input className="ea-input" value={saleForm.reference} onChange={e => setSaleForm(s => ({ ...s, reference: e.target.value }))} placeholder="Receipt number or note" />
+                    </label>
+                    <label className="grid gap-1 text-xs font-medium">Quantity
+                      <input required type="number" min="1" step="1" className="ea-input" value={saleForm.quantity} onChange={e => setSaleForm(s => ({ ...s, quantity: e.target.value }))} />
+                    </label>
+                    <label className="grid gap-1 text-xs font-medium">Price each
+                      <input required type="number" min="0.01" step="0.01" className="ea-input" value={saleForm.unit_price} onChange={e => setSaleForm(s => ({ ...s, unit_price: e.target.value }))} />
+                    </label>
+                    <label className="grid gap-1 text-xs font-medium">Sale date
+                      <TextInput required type="date" value={saleForm.date} onChange={e => setSaleForm(s => ({ ...s, date: e.target.value }))} />
+                    </label>
+                    <label className="grid gap-1 text-xs font-medium">Payment method (optional)
+                      <select className="ea-input" value={saleForm.payment_method} onChange={e => setSaleForm(s => ({ ...s, payment_method: e.target.value }))}>
+                        <option value="">Not recorded</option><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option><option value="other">Other</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 pt-5 text-sm sm:col-span-2"><input type="checkbox" checked={saleForm.paid} onChange={e => setSaleForm(s => ({ ...s, paid: e.target.checked }))} /> Payment received</label>
+                    <div className="flex flex-wrap items-end justify-between gap-2 sm:col-span-2 xl:col-span-3">
+                      {selectedProduct?.type === "product" && selectedProduct.stock_quantity != null && <p className="text-xs text-slate-500">In stock: {Number(selectedProduct.stock_quantity)}{Number(selectedProduct.stock_quantity) - Number(saleForm.quantity || 0) <= Number(selectedProduct.reorder_point || 0) ? " · This sale reaches the reorder point." : ""}</p>}
+                      <button disabled={saleSaving || !workspaceId} className="min-h-10 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{saleSaving ? "Saving…" : "Save sale"}</button>
+                    </div>
+                  </div>
+                </form>
+                <TableSection title="Sales Ledger" searchPlaceholder="Search sales…" emptyText="No sales recorded yet" rows={rows}
+                  sortOptions={[{ id: "date_desc", key: "date", label: "Date: newest first", direction: "desc" }, { id: "date_asc", key: "date", label: "Date: oldest first", direction: "asc" }, { id: "amount_desc", key: "amount", label: "Amount: highest first", direction: "desc" }, { id: "customer_asc", key: "customer", label: "Customer: A to Z", direction: "asc" }, { id: "item_asc", key: "item", label: "Item: A to Z", direction: "asc" }]}
+                  cols={["Date", "Reference", "Customer", "Item", "Quantity", "Total", "Payment method", "Payment", "Action"]} />
+              </div>;
+            })()}
             {salesSub === "Quotations" && (
               <>
                 <div className="flex gap-3 overflow-x-auto">
@@ -3140,7 +3298,7 @@ export default function BusinessOperationsPage() {
         {/* ===== PROCUREMENT ===== */}
         {activeTab === "Procurement" && guarded("Procurement", () => (
           <>
-            <SubTabs tabs={["Overview", "Proposal Requests", "Sent RFQs", "Inbox", "Activity", "Evaluations", "Awards"]} active={procSub} onChange={setProcSub} />
+            <SubTabs tabs={["Overview", "Proposal Requests", "Sent RFQs", "Purchase Orders", "Inbox", "Activity", "Evaluations", "Awards"]} active={procSub} onChange={setProcSub} />
             {procSub === "Overview" && (() => {
               const activeReqs = proposalRequests.filter(r => r.status === "PUBLISHED");
               const totalProposals = proposalRequests.reduce((s, r) => s + (r.submission_count || 0), 0);
@@ -3220,6 +3378,21 @@ export default function BusinessOperationsPage() {
                 />
               </>
             )}
+            {procSub === "Purchase Orders" && <div className="space-y-4 pt-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300">Review purchase orders prepared by you or the Agent. Sending an order always waits for your approval.</p>
+              <TableSection title="Purchase Orders" searchPlaceholder="Search purchase orders…" emptyText="No purchase orders yet. Draft one with the Agent or when stock reaches its reorder point."
+                sortOptions={[{ id: "date_desc", key: "date", direction: "desc", label: "Date: newest first" }, { id: "date_asc", key: "date", direction: "asc", label: "Date: oldest first" }, { id: "amount_desc", key: "amount", direction: "desc", label: "Amount: highest first" }, { id: "supplier_asc", key: "supplier", direction: "asc", label: "Supplier: A to Z" }]}
+                cols={["Date", "PO #", "Supplier", "Items", "Total", "Status", "Action"]}
+                rows={[...purchaseOrders].map(po => ({
+                  _sort: { date: po.created_at || po.issue_date, amount: Number(po.total_amount || po.amount || 0), supplier: po.vendor_name || po.supplier_name || po.customer_name },
+                  Date: fmtDay(po.created_at || po.issue_date), "PO #": po.reference || po.purchase_order_number || "—",
+                  Supplier: po.vendor_name || po.supplier_name || po.customer_name || "—",
+                  Items: (po.items || []).map(item => `${Number(item.qty || item.quantity || 1)} × ${item.description || item.name}`).join(", ") || po.description || "—",
+                  Total: formatCurrency(Number(po.total_amount || po.amount || 0), po.currency || fx.ws),
+                  Status: <StatusPill status={po.status || "Draft"} />,
+                  Action: <button type="button" onClick={() => navigate("/agent")} className="min-h-9 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50">Open in Agent</button>,
+                }))} />
+            </div>}
             {procSub === "Inbox" && <div className="mt-2"><InboxTab /></div>}
             {procSub === "Activity" && <div className="mt-2"><ActivityTab /></div>}
             {procSub === "Evaluations" && (() => {

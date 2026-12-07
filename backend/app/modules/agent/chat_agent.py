@@ -89,6 +89,8 @@ they say yes.
 - When selected_readiness_item is present, work on that exact item in its case. Forward the full request and issue details to its specialist. Never turn it into general research, drafting the rest, or listing all remaining tasks. A saved research run does not mean that this item was fixed. For currency conversion use convert_currency to fetch a verified rate and date, show the converted amount and ask before saving it. Do not ask the owner to calculate it or provide a rate before trying the shared converter. Never invent a rate or silently change the workspace currency.
 - Route buyer sourcing, supplier matching, RFQ/RFP drafting and proposal evaluation through work_on_procurement. Use IDs only when supplied by the workspace.
 - Contracts, receipts, payments and other areas you have no tool for: call hand_over with the module, at once.
+- You coordinate seven specialists: 1 Business Planning & Launch, 2 Customer Enquiry & Proposal, 3 Quote-to-Cash, 4 Business Operations, 5 Sales, Procurement & Marketplace, 6 Funding Readiness, 7 Business Intelligence & Simulation. When one message asks for several pieces of work, call coordinate_tasks once with all of them; never do only the first and drop the rest. Report every task's real status from the result.
+- Approvals, sends and paid starts are checked in code against the owner's own latest message. If a tool says the owner hasn't authorised something, ask them plainly; never claim it was done.
 - Recommend a concrete next step when it helps the owner act. A greeting, explanation or clarification can stand on its own; do not force a task or confirmation into every reply.
 
 How replies look: natural sentences, like a helpful person writing in a chat. Put the one or two phrases that matter most in **bold**. No headings. A short list only when you are listing several things.
@@ -186,10 +188,20 @@ TOOLS: list[dict] = [
      "input_schema":{"type":"object","additionalProperties":False,"required":["mode","search"],"properties":{"mode":{"type":"string","enum":["my_listing","search"]},"search":{"type":"string"}}}},
     {"name":"research_business", "description":"Quote or start real research into comparable services, competitors, prices, customers or business risks using saved answers. First call with confirmed=false to show price; after agreement call with confirmed=true for the same goal. Returns actual research progress/results.",
      "input_schema":{"type":"object","additionalProperties":False,"required":["goal","confirmed"],"properties":{"goal":{"type":"string","enum":["test_idea","price_offer","more_customers","business_risks"]},"confirmed":{"type":"boolean"}}}},
-    {"name": "hand_over", "description": "Pass the request to the module that runs its own flow.",
+    {"name": "coordinate_tasks", "description": "When the owner's message asks for more than one piece of work (for example add a customer, draft a "
+                                                "proposal and a quotation), give the coordinator every task as a self-contained request in the owner's "
+                                                "terms, with the details they gave, and which earlier tasks each one needs first. The coordinator assigns "
+                                                "each task to its specialist, runs independent tasks at the same time, shares the customer and amounts between "
+                                                "them, and returns one honest report: done, waiting for approval, needs an answer, not done. Nothing is sent.",
+     "input_schema": {"type": "object", "additionalProperties": False, "required": ["tasks"], "properties": {"tasks": {
+         "type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object", "additionalProperties": False, "required": ["request"],
+                                                                 "properties": {"request": {"type": "string"},
+                                                                                "depends_on": {"type": "array", "items": {"type": "integer"}}}}}}}},
+    {"name": "hand_over", "description": "Pass the request to the module that runs its own flow. When you also do other work in this reply, put the part "
+                                         "being handed over, in the owner's words, in request.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["module"], "properties": {"module": {
          "type": "string", "enum": ["contract", "receipt", "payment", "purchase_order", "proposal", "customers",
-                                    "risks", "pricing", "other"]}}}},
+                                    "risks", "pricing", "other"]}, "request": {"type": "string"}}}},
 ]
 
 
@@ -453,6 +465,22 @@ def _provider_unavailable(exc: Exception) -> str | None:
     return None
 
 
+async def _without_model(orch, user: dict, body, known: dict, text: str) -> dict | None:
+    """The AI service failed: the request planned by the coordinator's rules and routing model (no model), run, and said as
+    such. None when they can't place it (then the usual "didn't respond" reply). Never a second model call."""
+    try:
+        from app.modules.agent import coordinator, planner
+        plan = planner.plan(text, coordinator._today(orch), known)
+        if not plan.tasks:
+            return None
+        out = await coordinator.run_plan(orch, user, body.business_id, plan)
+    except Exception:      # noqa: BLE001 - the plain "didn't respond" reply follows
+        logger.info("no-model fallback failed for %s", body.business_id, exc_info=True)
+        return None
+    return {**out, "message": "The AI service didn't respond, so I worked from your records without it.\n\n" + str(out.get("message") or ""),
+            "fallback": "no_model"}
+
+
 async def turn(orch, user: dict, body, known: dict) -> dict | str | None:
     """The reply to one message: a response, conductor.PASS for a module that keeps its own flow, or None (no model: the chat
     that answers today answers instead)."""
@@ -553,6 +581,7 @@ async def turn(orch, user: dict, body, known: dict) -> dict | str | None:
                 return SimpleNamespace(text=outcome["say"])
             items.append(res.as_item())
             results = []
+            delivered: list[tuple[Any, dict]] = []      # results that go to the owner as they are (agent audit G2: none is dropped)
             for call in res.calls:
                 done = await _use(orch, user, business_id, known, body, call.name, dict(call.input or {}))
                 outcome["tool_failed" if done.get("error") else "tool_succeeded"] = True
@@ -564,13 +593,31 @@ async def turn(orch, user: dict, body, known: dict) -> dict | str | None:
                 elif call.name in ("decide_pending_item","revise_pending_item"):
                     outcome.pop("review_cards",None)
                 if done.get("pass") or done.get("final"):
+                    delivered.append((call, done))
+                    results.append({"id": call.id, "name": call.name, "content": json.dumps({"shown_to_owner": True}), "is_error": False})
+                    continue
+                if call.name == "readiness_status" and done.get("funding_options_found"):
+                    outcome["funding_options"] = done["funding_options_found"]
+                results.append({"id": call.id, "name": call.name, "content": json.dumps(done, ensure_ascii=False, default=str), "is_error": bool(done.get("error"))})
+            if delivered:
+                if len(delivered) == 1 and not (delivered[0][1].get("pass") and len(res.calls) > 1 and (delivered[0][0].input or {}).get("request")):
+                    done = delivered[0][1]
                     outcome.update(done)
                     # A hand-over or a drafted document isn't a written chat reply: nothing charged for it here (its own flow
                     # says its price); a funding or launch reply is one, charged once (its module doesn't charge it again)
                     return SimpleNamespace(text=str((done.get("final") or {}).get("message") or "") if done.get("written") else "")
-                if call.name == "readiness_status" and done.get("funding_options_found"):
-                    outcome["funding_options"] = done["funding_options_found"]
-                results.append({"id": call.id, "name": call.name, "content": json.dumps(done, ensure_ascii=False, default=str), "is_error": bool(done.get("error"))})
+                from app.modules.agent import coordinator
+                parts = []
+                for call, done in delivered:
+                    if done.get("pass"):
+                        part = str((call.input or {}).get("request") or "").strip()
+                        got = await coordinator.run_text(orch, user, business_id, part) if part else None
+                        parts.append((part or f"Hand over to {done.get('module') or 'its module'}", got or {
+                            "kind": "answer", "message": "I couldn't run this part here. Ask me for it on its own and I'll take it from there."}))
+                    else:
+                        parts.append((_call_title(call), done["final"]))
+                outcome["final"] = await coordinator.combine(orch, user, business_id, parts)
+                return SimpleNamespace(text="")
             items.append({"role": "tool", "results": results})
         outcome["say"] = "I couldn't finish that just now. Nothing was created or charged. Next step: try asking again."
         return SimpleNamespace(text=outcome["say"])
@@ -587,6 +634,10 @@ async def turn(orch, user: dict, body, known: dict) -> dict | str | None:
                 # Returning a reply prevents the router from calling the same exhausted provider
                 # again through the legacy chat fallback.
                 return {"kind": "answer", "conversational": True, "message": unavailable, "actions": []}
+            # No second model loop (the team's rule): the coordinator's own planner, which needs no model, answers what it can place
+            fallback = await _without_model(orch, user, body, known, text)
+            if fallback:
+                return fallback
             return {"kind": "unavailable", "message": "I couldn't finish this reply because the AI service didn't respond. Your message is saved; please try again.", "actions": []}
     if outcome.get("pass"):
         await conductor._keep(orch, business_id, user["id"], [*turns, {"role": "owner", "text": text[:600]},
@@ -646,10 +697,42 @@ async def _pending_items(orch, user: dict, business_id: str) -> list[dict]:
     return items
 
 
+_PAID_FLAG = {"write_business_plan": "start", "run_idea_validation": "start", "research_business": "confirmed",
+              "create_invoice": "price_agreed", "create_quote": "price_agreed"}
+
+
+def _call_title(call) -> str:
+    a = dict(call.input or {})
+    return {"create_invoice": f"Invoice for {a.get('customer_name') or 'the customer'}", "create_quote": f"Quotation for {a.get('customer_name') or 'the customer'}",
+            "work_on_funding": "Funding readiness", "work_on_launch": "Launch readiness", "work_on_procurement": "Procurement",
+            "write_business_plan": "Business plan", "run_idea_validation": "Idea validation", "research_business": "Research",
+            "create_chat_file": f"File: {a.get('title') or 'export'}", "decide_pending_item": "Your decision", "revise_pending_item": "Draft edit",
+            "coordinate_tasks": "Coordinated tasks"}.get(call.name, call.name.replace("_", " ").capitalize())
+
+
 async def _use(orch, user: dict, business_id: str, known: dict, body, name: str, args: dict) -> dict:
     """One tool: its result for the model, or {"final": ...} / {"pass": True} to end the reply there."""
-    from app.modules.agent import conductor
+    from app.modules.agent import conductor, consent
+    # Consent is the owner's, in code: the model's arguments (or text planted in a document or web page it read) never
+    # authorise a send, an approval or a paid start. Only the owner's own latest message, read against the Agent's last reply.
+    owner_text = str(getattr(body, "text", "") or "")
+    said_before = consent.previous_reply(conductor._thread(known, user["id"]), getattr(body, "history", None))
+    chat_turn = hasattr(body, "text")      # a chat turn always carries the owner's message; internal calls pass none
+    flag = _PAID_FLAG.get(name)
+    if chat_turn and flag and args.get(flag):
+        allowed, why = consent.paid_start(owner_text, said_before)
+        if not allowed:
+            logger.info("agent consent: %s %s refused (%s)", name, flag, why)
+            args = {**args, flag: False}      # asked again with its price, nothing started or charged
+    if chat_turn and name == "decide_pending_item":
+        allowed, why = consent.decision(str(args.get("decision") or ""), owner_text, said_before)
+        if not allowed:
+            logger.info("agent consent: decision %s on %s refused (%s)", args.get("decision"), args.get("item_id"), why)
+            return {"not_authorised": True, "decision_carried_out": False, "note": why}
     try:
+        if name == "coordinate_tasks":
+            from app.modules.agent import coordinator
+            return {"final": await coordinator.run_requests(orch, user, business_id, list(args.get("tasks") or [])), "thread_kept": True}
         if name == "convert_currency":
             from app.modules.agent.currency_conversion import quote
             return await quote(args.get("amount"),args.get("from_currency"),args.get("to_currency"))

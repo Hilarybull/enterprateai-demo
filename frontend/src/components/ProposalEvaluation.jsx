@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { submitAgentRequest } from "../lib/agent";
 import { apiRequest } from "../api/client";
 
@@ -43,6 +43,8 @@ export default function ProposalEvaluation({ request, workspaceId, onClose }) {
   const [review, setReview] = useState(null);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
+  const [autoProgress, setAutoProgress] = useState("");
+  const autoRun = useRef("");
   const base = "/proposals/requests/" + encodeURIComponent(request.id) + "/evaluation";
   const scope = "?workspace_id=" + encodeURIComponent(workspaceId);
 
@@ -75,6 +77,30 @@ export default function ProposalEvaluation({ request, workspaceId, onClose }) {
     finally { setBusy(false); }
   }
 
+  useEffect(() => {
+    if (!review?.snapshot || !review.criteria.length || !review.proposals.length || autoRun.current === review.snapshot) return;
+    const needsReview = review.proposals.filter(proposal => !proposal.suggestion);
+    if (!needsReview.length) return;
+    autoRun.current = review.snapshot;
+    let active = true;
+    (async () => {
+      setBusy(true);
+      try {
+        for (let index = 0; index < needsReview.length; index += 1) {
+          if (!active) return;
+          setAutoProgress(`Checking proposal ${index + 1} of ${needsReview.length} against the buyer's requirements…`);
+          const next = await apiRequest(base + "/assist/" + encodeURIComponent(needsReview[index].id) + scope, "POST");
+          if (active) setReview(next);
+        }
+      } catch (error) {
+        if (active) setProblem(error.message || "The proposal comparison could not be completed. You can generate suggestions for each proposal manually.");
+      } finally {
+        if (active) { setBusy(false); setAutoProgress(""); }
+      }
+    })();
+    return () => { active = false; };
+  }, [review?.snapshot, base, scope]);
+
   return (
     <section className="my-4 space-y-4 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900" aria-label="Proposal evaluation">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -82,14 +108,19 @@ export default function ProposalEvaluation({ request, workspaceId, onClose }) {
         <button type="button" className={button} onClick={onClose}>Close evaluation</button>
       </div>
       {problem && <p role="alert" className="text-sm text-rose-600">{problem}</p>}
+      {autoProgress && <p role="status" className="rounded-lg bg-indigo-50 px-3 py-2 text-sm text-indigo-800">{autoProgress}</p>}
       {!review && !problem && <p role="status">Loading evaluation...</p>}
       {review?.stale && <p className="text-sm text-amber-700">A proposal or criterion changed. Review the current evidence before confirming scores again.</p>}
       {review?.proposals.length === 0 && <p>No eligible proposals are linked to this request.</p>}
       {review?.proposals.length > 0 && <>
+        {review.provisional_leader_id && <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+          Provisional strongest match: <strong>{review.proposals.find(p => p.id === review.provisional_leader_id)?.supplier || "This proposal"}</strong>. All buyer criteria have citation-backed suggestions; confirm the scores below before choosing a supplier.
+        </p>}
         <h4 className="font-semibold">Evaluation summary</h4>
         <ul className="space-y-2 text-sm">{review.proposals.map((p) => <li key={p.id} className="flex flex-wrap items-center gap-2">
           <strong>{p.supplier || p.title || p.id}</strong>
           <span>{Object.keys(p.confirmed).length} of {review.criteria.length} scores confirmed.</span>
+          {p.suggested_weighted_score != null && <span>Provisional evidence score {p.suggested_weighted_score}/100 · {p.supported_criteria}/{review.criteria.length} criteria supported.</span>}
           {p.weighted_score != null && <span>Buyer weighted score {p.weighted_score}/100.</span>}
           {p.suggestion && <span>{p.suggestion.findings.filter((f) => f.state !== "supported").length} criteria need evidence or clarification.</span>}
           <button type="button" className={button} disabled={busy} onClick={() => act("/assist/" + encodeURIComponent(p.id))}>{p.suggestion ? "Regenerate suggestions" : "Generate AI suggestions"}</button>

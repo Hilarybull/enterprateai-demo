@@ -41,6 +41,10 @@ class Business:
     async def mutate(self, business_id: str, fn: Callable[[dict], Any]) -> Any: raise NotImplementedError
     async def owner_id(self, business_id: str) -> str: raise NotImplementedError
 
+    async def all_ids(self) -> list[str]:
+        """Every workspace with an owner, for the daily survival pass (survival.watch_all). Empty where not supported."""
+        return []
+
     async def load_many(self, business_ids: list[str]) -> dict[str, dict]:
         """Load several business records in one backend operation where supported."""
         return {business_id: await self.load(business_id) for business_id in dict.fromkeys(business_ids)}
@@ -150,6 +154,9 @@ class MemoryBusiness(Business):
         return [{"id": bid, "name": b.get("name") or ((b["data"].get("workspace_profile") or {}).get("company_name")) or bid, "data": copy.deepcopy(b["data"])}
                 for bid, b in self.businesses.items() if b["owner"] == user_id]
 
+    async def all_ids(self):
+        return [bid for bid, b in self.businesses.items() if b.get("owner")]
+
     async def create(self, user_id, name, data, business_id=None):
         import uuid
         bid = business_id or str(uuid.uuid4())
@@ -171,6 +178,18 @@ class SupabaseBusiness(Business):
 
     async def owner_id(self, business_id):
         return str((await self._row(business_id))["user_id"])
+
+    async def all_ids(self):
+        from app.core.supabase import sb_select
+        ids: list[str] = []
+        after = None
+        for _ in range(200):      # 500 at a time, in id order, up to 100,000 workspaces a pass
+            rows = await sb_select("workspaces", filters=[("id", "gt", after)] if after else None, columns="id,user_id", order="id", limit=500) or []
+            ids += [str(r["id"]) for r in rows if r.get("user_id")]      # a closed workspace has no owner
+            if len(rows) < 500:
+                break
+            after = rows[-1]["id"]
+        return ids
 
     async def actor(self, user_id, business_id, policy, email=None):
         from app.core.supabase import sb_select

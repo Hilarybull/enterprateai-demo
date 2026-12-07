@@ -74,10 +74,13 @@ def test_rfqs_send_only_after_approval_and_keep_the_draft_id(monkeypatch):
     monkeypatch.setattr(sourcing, "_owned_workspace", AsyncMock(return_value=row))
     monkeypatch.setattr(sourcing, "_write", write)
     monkeypatch.setattr(directory_router, "get_service", lambda: SimpleNamespace(search=AsyncMock(return_value={
-        "items": [{"slug": "studio", "name": "Studio", "listing_id": "vendor", "opportunities": {"rfqs": True}}],
+        "items": [{"slug": "studio", "name": "Studio", "listing_id": "vendor", "contact_email": "vendor@example.test", "opportunities": {"rfqs": True}}],
     })))
     deliver = AsyncMock()
     monkeypatch.setattr(marketplace, "submit_rfq", deliver)
+    from app.shared.email import resend
+    notify = AsyncMock(return_value=SimpleNamespace(sent=True, error=None))
+    monkeypatch.setattr(resend, "send_rfq_received_email", notify)
 
     async def scenario():
         await sourcing.save_draft("owner", "buyer", "rfq-id", sourcing.SaveDraft(kind="RFQ", title="Design"))
@@ -86,8 +89,12 @@ def test_rfqs_send_only_after_approval_and_keep_the_draft_id(monkeypatch):
         body = sourcing.SendDraft(supplier_slug="studio")
         result = await sourcing.send_rfq_draft(user, "buyer", "rfq-id", body)
         assert result["status"] == "SENT"
+        assert result["email_status"] == "sent"
         assert (await sourcing.send_rfq_draft(user, "buyer", "rfq-id", body)) == result
         deliver.assert_awaited_once()
+        notify.assert_awaited_once()
+        assert notify.call_args.kwargs["to_email"] == "vendor@example.test"
+        assert notify.call_args.kwargs["idempotency_key"] == "rfq:rfq-id:supplier-notice"
         assert deliver.call_args.kwargs["sourced_request_id"] == "rfq-id"
         assert row["data"]["financials"]["sent_rfqs"][0]["id"] == "rfq-id"
         assert row["data"]["sourcing_history"]["rfq-id"][-1]["event_type"] == "rfq_send_approved"
@@ -212,3 +219,30 @@ def test_related_businesses_are_labelled_and_do_not_gain_rfq_permission():
     assert [r["slug"] for r in results] == ["automation"]
     assert results[0]["match_level"] == "related"
     assert results[0]["can_send_rfq"] is False
+
+
+def test_published_rfp_invitation_delivers_email_and_reports_failures(monkeypatch):
+    import asyncio
+    import copy
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.modules.proposals import service
+    from app.shared.email import resend
+
+    row = {"id": "buyer", "user_id": "owner", "data": {"proposal_requests": [
+        {"id": "request-1", "sourcing_kind": "RFP", "status": "PUBLISHED", "title": "Catering", "description": "Provide catering.", "requirements": [{"text": "Food safety", "mandatory": True}]}
+    ]}}
+    save = AsyncMock()
+    monkeypatch.setattr(service, "_load_ws", AsyncMock(return_value=copy.deepcopy(row)))
+    monkeypatch.setattr(service, "_save_data", save)
+    deliver = AsyncMock(side_effect=[SimpleNamespace(sent=True), SimpleNamespace(sent=False)])
+    monkeypatch.setattr(resend, "send_proposal_request_invite_email", deliver)
+
+    result = asyncio.run(service.invite_to_request(
+        "owner", "buyer", "request-1", ["Vendor@Example.test", "bad@example.test"],
+        "https://example.test/rfp/request-1", "Buyer", "buyer@example.test"))
+
+    assert result == {"sent": ["vendor@example.test"], "failed": ["bad@example.test"]}
+    assert deliver.await_count == 2
+    assert deliver.await_args_list[0].kwargs["request_title"] == "Catering"
+    assert deliver.await_args_list[0].kwargs["invite_url"] == "https://example.test/rfp/request-1"

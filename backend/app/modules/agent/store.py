@@ -30,6 +30,13 @@ class Store:
     async def list_runs(self, business_id: str, *, statuses: list[str] | None = None, limit: int = 200) -> list[dict]: raise NotImplementedError
     async def runs_for_reference(self, business_id: str, capability: str, source_reference: str) -> list[dict]: raise NotImplementedError
     async def release_dedupe(self, run_id: str) -> None: raise NotImplementedError
+
+    # One server at a time (agent audit 04, migration 063): a run is claimed before it is advanced
+    async def claim_run(self, run_id: str, owner: str, until: datetime, now: datetime) -> bool:
+        return True      # a store without leases: every claim succeeds (the one-process guard still applies)
+
+    async def release_run(self, run_id: str, owner: str) -> None:
+        return None
     async def transition_approval(self, approval_id: str, from_status: str, patch: dict) -> dict | None: raise NotImplementedError
     async def due_runs(self, now: datetime, limit: int = 50) -> list[dict]: raise NotImplementedError
     async def stalled_candidates(self, limit: int = 200) -> list[dict]: raise NotImplementedError      # runs mid-step, any business
@@ -158,6 +165,19 @@ class MemoryStore(Store):
     async def get_run(self, run_id):
         r = self.runs.get(run_id)
         return copy.deepcopy(r) if r else None
+
+    async def claim_run(self, run_id, owner, until, now):
+        leases = self.__dict__.setdefault("leases", {})
+        held = leases.get(run_id)
+        if held and held[0] != owner and held[1] > now:
+            return False      # another server is advancing it
+        leases[run_id] = (owner, until)
+        return True
+
+    async def release_run(self, run_id, owner):
+        leases = self.__dict__.setdefault("leases", {})
+        if (leases.get(run_id) or (None,))[0] == owner:
+            leases.pop(run_id, None)
 
     async def update_run(self, run_id, patch):
         self.runs[run_id].update(copy.deepcopy(patch))
@@ -360,6 +380,34 @@ class SupabaseStore(Store):
 
     async def get_run(self, run_id):
         return await self.sb.sb_select("agent_workflow_runs", filters=[("id", "eq", run_id)], single=True)
+
+    _LEASES_MISSING = False
+
+    async def claim_run(self, run_id, owner, until, now):
+        """A conditional update: free, expired or already ours. Before migration 063 is applied the columns don't exist: then
+        every claim succeeds (today's behaviour) and it is said once in the log."""
+        if SupabaseStore._LEASES_MISSING:
+            return True
+        payload = {"lease_owner": owner, "lease_until": until.isoformat()}
+        try:
+            for extra in ([("lease_until", "is", "null")], [("lease_until", "lt", now.isoformat())], [("lease_owner", "eq", owner)]):
+                rows = await self.sb.sb_update("agent_workflow_runs", payload=payload, filters=[("id", "eq", run_id), *extra])
+                if rows:
+                    return True
+            return False
+        except Exception as e:      # noqa: BLE001 - leases not set up yet: one process guard, as before
+            SupabaseStore._LEASES_MISSING = True
+            logger.warning("agent run leases unavailable (apply migration 063): %s", e)
+            return True
+
+    async def release_run(self, run_id, owner):
+        if SupabaseStore._LEASES_MISSING:
+            return
+        try:
+            await self.sb.sb_update("agent_workflow_runs", payload={"lease_owner": None, "lease_until": None},
+                                    filters=[("id", "eq", run_id), ("lease_owner", "eq", owner)])
+        except Exception:      # noqa: BLE001 - it expires on its own
+            logger.info("lease not released for %s", run_id, exc_info=True)
 
     async def update_run(self, run_id, patch):
         patch = {**{k: _iso(v) for k, v in patch.items()}, "updated_at": now_utc().isoformat()}
