@@ -49,6 +49,14 @@ export function newRecordId() {
     (Number(c) ^ (Math.random() * 16) >> (Number(c) / 4)).toString(16));
 }
 
+export function salesLedgerReference(sale) {
+  const supplied = String(sale.reference || "").trim();
+  if (supplied) return supplied;
+  const id = String(sale.id || "").replace(/[^a-z0-9]/gi, "").slice(-10).toUpperCase();
+  const day = String(sale.date || sale.recorded_at || "").match(/^\d{4}-\d{2}-\d{2}/)?.[0].replaceAll("-", "");
+  return id ? ["SALE", day, id].filter(Boolean).join("-") : "";
+}
+
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** A date as "26 Sep 2026" on every page (the browser's own short form gives "Sept" in some versions). */
 export function shortDate(value) {

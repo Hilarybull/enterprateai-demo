@@ -7,7 +7,7 @@ import { pipelineCounts } from "../lib/pipelineCounts";
 import Pagination, { pageSlice, useUrlValue } from "../components/Pagination";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { alertDialog } from "../lib/dialog";
-import { currencySign, formatCurrency, newRecordId, todayLocal } from "../lib/format";
+import { currencySign, formatCurrency, newRecordId, salesLedgerReference, todayLocal } from "../lib/format";
 import { CURRENCY_CODES, currencyLabel } from "../lib/currencies";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useLocation } from "react-router-dom";
@@ -2318,6 +2318,7 @@ export default function BusinessOperationsPage() {
       reference: saleForm.reference.trim(), payment_method: saleForm.payment_method,
       date: saleForm.date || todayLocal(), paid_at: saleForm.paid ? new Date().toISOString() : null,
       currency: wsCurrency, recorded_at: new Date().toISOString() };
+    sale.reference = salesLedgerReference(sale);
     const nextLedger = [sale, ...salesLedger];
     const nextProducts = stockTracked ? catalogueProducts.map(p => p.id === product.id ? { ...p, stock_quantity: available - quantity, updated_at: new Date().toISOString() } : p) : catalogueProducts;
     setSaleSaving(true);
@@ -3085,7 +3086,7 @@ export default function BusinessOperationsPage() {
               const rows = [...salesLedger].map(sale => ({
               _sort: { date: sale.date || sale.recorded_at, amount: Number(sale.total || 0), customer: sale.customer_name, item: sale.product_name },
                 Date: fmtDay(sale.date || sale.recorded_at), Customer: sale.customer_name || "Walk-in customer",
-              Reference: sale.reference || "—", Item: sale.product_name || "—", Quantity: Number(sale.quantity || 0),
+                Reference: salesLedgerReference(sale) || "—", Item: sale.product_name || "—", Quantity: Number(sale.quantity || 0),
                 Total: formatCurrency(Number(sale.total || 0), sale.currency || fx.ws),
               "Payment method": sale.payment_method || "—",
                 Payment: sale.paid ? <StatusPill status="paid" /> : <StatusPill status="pending" />,
@@ -3117,7 +3118,7 @@ export default function BusinessOperationsPage() {
                       <input className="ea-input" value={saleForm.customer_name} onChange={e => setSaleForm(s => ({ ...s, customer_name: e.target.value }))} placeholder="Walk-in customer" />
                     </label>
                     <label className="grid gap-1 text-xs font-medium sm:col-span-2">Receipt or reference (optional)
-                      <input className="ea-input" value={saleForm.reference} onChange={e => setSaleForm(s => ({ ...s, reference: e.target.value }))} placeholder="Receipt number or note" />
+                      <input className="ea-input" value={saleForm.reference} onChange={e => setSaleForm(s => ({ ...s, reference: e.target.value }))} placeholder="Auto-assigned if blank" />
                     </label>
                     <label className="grid gap-1 text-xs font-medium">Quantity
                       <input required type="number" min="1" step="1" className="ea-input" value={saleForm.quantity} onChange={e => setSaleForm(s => ({ ...s, quantity: e.target.value }))} />

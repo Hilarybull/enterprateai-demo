@@ -24,14 +24,14 @@ const PLANS = [
     highlight: false,
   },
   {
-    name: "Starter", monthly: 19, annual: 15.83, annualSaving: 38, free: false,
+    key: "starter_insight", name: "Starter", monthly: 19, annual: 15.83, annualSaving: 38, free: false,
     desc: "Plan, launch and grow. For founders and solo businesses",
     ctaLabel: "Choose Starter",
     features: ["Everything in Explorer", "500 AI credits each month", "AI Agent access (credit-based)", "1 user seat", "AI Business Plan Generator", "Product/Service Launch Readiness", "AI-Powered Funding Readiness", "Proposals & Sales Letters Generator", "Pricing & Customer Growth Insights", "Up to 10 Marketplace Listings*", "4 Scenario Simulations a month", "Request for Proposal", "RFQ-to-Quote Workflow", "AI-Powered Decision Recommendations"],
     highlight: false,
   },
   {
-    name: "Pro (Decision Engine)",
+    key: "decision_engine", name: "Pro (Decision Engine)",
     monthly: 59,
     annual: 49.17,
     annualSaving: 118,
@@ -797,7 +797,7 @@ export default function LandingPage() {
                 </div>
                 <p className="mt-1 text-center text-xs text-slate-400">{plan.free ? plan.creditsCaption : annualBilling ? `Billed annually (save £${plan.annualSaving}/yr)` : "Billed monthly"}</p>
                 {plan.desc && <p className="mt-3 text-center text-xs text-slate-500">{plan.desc}</p>}
-                <button type="button" onClick={() => goToApp()} className={`mt-5 w-full rounded-xl px-4 py-3 text-[11px] font-bold uppercase tracking-widest transition ${plan.free ? "border border-slate-200 bg-white text-slate-800 hover:bg-slate-50" : "bg-brand-600 text-white hover:bg-brand-700"}`}>
+                <button type="button" onClick={() => plan.free ? goToApp() : navigate(`/pricing?plan=${plan.key}&billing=${annualBilling ? "annual" : "monthly"}`)} className={`mt-5 w-full rounded-xl px-4 py-3 text-[11px] font-bold uppercase tracking-widest transition ${plan.free ? "border border-slate-200 bg-white text-slate-800 hover:bg-slate-50" : "bg-brand-600 text-white hover:bg-brand-700"}`}>
                   {plan.ctaLabel}
                 </button>
                 <ul className="mt-5 flex-1 space-y-2.5">

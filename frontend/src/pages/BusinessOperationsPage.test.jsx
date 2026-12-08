@@ -76,6 +76,25 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("Business Operations renders with records in every status", () => {
+  it.each(["", "RECEIPT-24"])("keeps a supplied sale reference or saves a default when blank (%s)", async (reference) => {
+    served = structuredClone(workspace);
+    served.data.catalogue.products = [{ id: "biscuits", name: "Biscuits", base_price: 23000 }];
+    served.data.financials.sales_ledger = [{ id: "abc123def456", date: "2026-12-07", total: 23000, paid: true }];
+    useWorkspaceStore.setState({ wsDoc: served });
+    await act(async () => { mount("/operations?tab=Sales&sub=Sales%20Ledger"); });
+    expect(screen.getByText("SALE-20261207-C123DEF456")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Product or service"), { target: { value: "biscuits" } });
+    fireEvent.change(screen.getByLabelText("Receipt or reference (optional)"), { target: { value: reference } });
+    fireEvent.click(screen.getByRole("button", { name: /^Save sale$/i }));
+    await waitFor(() => {
+      const patch = globalThis.fetch.mock.calls.find(([url, init]) =>
+        String(url).endsWith("/validation/ws1") && init?.method === "PATCH");
+      const sale = JSON.parse(patch?.[1]?.body || "{}").data?.financials?.sales_ledger?.[0];
+      if (reference) expect(sale?.reference).toBe(reference);
+      else expect(sale?.reference).toMatch(/^SALE-\d{8}-[A-F0-9]{10}$/);
+    });
+  });
+
   it("updates Overview financial cards from saved sales ledger entries", async () => {
     const ws = structuredClone(workspace);
     ws.data.financials.sales_ledger = [

@@ -2,6 +2,8 @@
 // range, change against the previous equal period, and a trend series.
 // All amounts are converted to the workspace currency by the caller's `toWs`.
 
+import { salesLedgerReference } from "./format";
+
 export const RANGES = [
   { key: "30d", label: "Last 30 days", days: 30, buckets: 10 },
   { key: "3m", label: "Last 3 months", days: 91, buckets: 12 },
@@ -38,19 +40,48 @@ const paidAt = (i) => (i.payments?.length ? ms(i.payments[i.payments.length - 1]
 const expAt = (e) => ms(e.date) ?? ms(e.expense_date) ?? ms(e.issue_date) ?? ms(e.created_at) ?? 0;
 const expAmt = (e) => Number(e?.price || e?.total_amount || e?.amount || 0);
 
-export function buildKpiTrends({ invoices = [], expenses = [], toWs, rangeKey = "3m", now = Date.now(), alertPct = 40 }) {
+function prepareSales(salesLedger, toWs) {
+  return salesLedger.filter((sale) => !sale.archived && (!st(sale.status) || !NOT_RECEIVABLE.has(st(sale.status))))
+    .map((sale) => {
+      const soldAt = ms(sale.date) ?? ms(sale.recorded_at) ?? 0;
+      return {
+        id: `ledger-${sale.id}`, party: sale.customer_name || "Walk-in customer",
+        ref: salesLedgerReference(sale), soldAt,
+        paidAt: sale.paid || st(sale.status) === "paid" ? ms(sale.paid_at) ?? soldAt : Infinity,
+        total: toWs(sale.total, sale.currency, sale),
+        cost: toWs(sale.cost_of_sales, sale.currency, sale),
+      };
+    });
+}
+
+const within = (at, from, to) => at > from && at <= to;
+const sumRows = (rows) => rows.reduce((sum, row) => sum + row.amount, 0);
+
+function ledgerRows(sales, kind, from, to) {
+  return sales.flatMap((sale) => {
+    const row = (at, amount, note) => [{ id: sale.id, kind: "sale", party: sale.party, ref: sale.ref, at, amount, note }];
+    if (kind === "revenue" && within(sale.soldAt, from, to)) return row(sale.soldAt, sale.total, "Ledger sale");
+    if (kind === "costs" && within(sale.paidAt, from, to) && sale.cost) return row(sale.paidAt, sale.cost, "Cost of sales on a paid ledger sale");
+    if (kind === "cash" && sale.paidAt <= to) return row(sale.paidAt, sale.total - sale.cost, "Ledger payment, less its cost of sales");
+    if (kind === "receivables" && sale.soldAt <= to && sale.paidAt > to) return row(sale.soldAt, sale.total, "Unpaid ledger sale");
+    return [];
+  });
+}
+
+export function buildKpiTrends({ invoices = [], expenses = [], salesLedger = [], toWs, rangeKey = "3m", now = Date.now(), alertPct = 40 }) {
   const range = RANGES.find((r) => r.key === rangeKey) || RANGES[1];
   const invs = invoices.filter((i) => !i.archived);
   const exps = expenses.filter((e) => !e.archived);
   const earning = invs.filter((i) => ["paid", "delivered"].includes(st(i.status)));
   const owed = invs.filter((i) => ["paid", "delivered", "sent"].includes(st(i.status)));
   const paidExps = exps.filter((e) => st(e.status) === "paid");
+  const sales = prepareSales(salesLedger, toWs);
 
   // ── Flows: summed within a window ────────────────────────────────────────
   const revenueIn = (from, to) => earning.reduce((s, i) => {
     const t = st(i.status) === "paid" ? paidAt(i) : issuedAt(i);
     return t > from && t <= to ? s + toWs(total(i), i.currency) : s;
-  }, 0);
+  }, sumRows(ledgerRows(sales, "revenue", from, to)));
   const costsIn = (from, to) =>
     exps.reduce((s, e) => (expAt(e) > from && expAt(e) <= to ? s + toWs(expAmt(e), e.currency) : s), 0)
     + invs.reduce((s, i) => {
@@ -58,7 +89,7 @@ export function buildKpiTrends({ invoices = [], expenses = [], toWs, rangeKey = 
       const t = paidAt(i);
       const tot = total(i);
       return t > from && t <= to ? s + toWs(cosOf(i) * (tot > 0 ? received(i) / tot : 1), i.currency) : s;
-    }, 0);
+    }, sumRows(ledgerRows(sales, "costs", from, to)));
 
   // ── Positions: the balance as of a moment ────────────────────────────────
   const cashAt = (at) =>
@@ -66,7 +97,7 @@ export function buildKpiTrends({ invoices = [], expenses = [], toWs, rangeKey = 
       const got = received(i, at);
       const tot = total(i);
       return s + toWs(got - cosOf(i) * (tot > 0 ? got / tot : 0), i.currency);
-    }, 0) - paidExps.reduce((s, e) => (expAt(e) <= at ? s + toWs(expAmt(e), e.currency) : s), 0);
+    }, sumRows(ledgerRows(sales, "cash", 0, at))) - paidExps.reduce((s, e) => (expAt(e) <= at ? s + toWs(expAmt(e), e.currency) : s), 0);
   // Receivables: what customers still owe on issued invoices (sent, delivered or part-paid),
   // including ones issued in the period and not yet paid. Drafts are not owed yet; disputed,
   // voided, cancelled and credited invoices are not being collected. Same rule as the server's
@@ -74,7 +105,7 @@ export function buildKpiTrends({ invoices = [], expenses = [], toWs, rangeKey = 
   const receivablesAt = (at) => invs.reduce((s, i) => {
     if (NOT_RECEIVABLE.has(st(i.status)) || i.disputed || issuedAt(i) > at) return s;
     return s + toWs(Math.max(0, total(i) - received(i, at)), i.currency);
-  }, 0);
+  }, sumRows(ledgerRows(sales, "receivables", 0, at)));
   const risksAt = (at) => {
     let n = 0;
     const by = {};
@@ -133,9 +164,10 @@ export function buildKpiTrends({ invoices = [], expenses = [], toWs, rangeKey = 
 const INVOICES = "/operations?tab=Sales&sub=Invoices";
 const EXPENSES = "/operations?tab=Transactions&sub=Expenses";
 
-export function kpiBreakdown({ kind, invoices = [], expenses = [], toWs, rangeKey = "3m", now = Date.now(), alertPct = 40, refs = new Map(), risks = null }) {
+export function kpiBreakdown({ kind, invoices = [], expenses = [], salesLedger = [], toWs, rangeKey = "3m", now = Date.now(), alertPct = 40, refs = new Map(), risks = null }) {
   const range = RANGES.find((r) => r.key === rangeKey) || RANGES[1];
   const start = now - range.days * DAY;
+  const saleRows = ledgerRows(prepareSales(salesLedger, toWs), kind, start, now);
   const invs = invoices.filter((i) => !i.archived);
   const exps = expenses.filter((e) => !e.archived);
   const party = (r) => String(r.customer_name || r.recipient || r.vendor_name || r.party_name || "").trim() || "Unknown";
@@ -157,8 +189,9 @@ export function kpiBreakdown({ kind, invoices = [], expenses = [], toWs, rangeKe
       return at > start && at <= now ? [{ id: i.id, kind: "invoice", party: party(i), ref: ref(i), at, amount: toWs(total(i), i.currency),
         note: isPaid(i) ? "Paid" : "Delivered, not paid yet" }] : [];
     });
+    rows.push(...saleRows);
     return { rows: newestFirst(rows), total: sum(rows), range, link: { label: "Open invoices", to: INVOICES },
-      explain: `Invoices paid or delivered in the ${range.label.toLowerCase()}.` };
+      explain: `Invoices paid or delivered and ledger sales recorded in the ${range.label.toLowerCase()}.` };
   }
   if (kind === "costs") {
     const rows = [
@@ -172,8 +205,9 @@ export function kpiBreakdown({ kind, invoices = [], expenses = [], toWs, rangeKe
           ? [{ id: `${i.id}-cos`, kind: "invoice", party: party(i), ref: ref(i), at, amount, note: "Cost of sales on a paid invoice" }] : [];
       }),
     ];
+    rows.push(...saleRows);
     return { rows: newestFirst(rows), total: sum(rows), range, link: { label: "Open expenses", to: EXPENSES },
-      explain: `Expenses dated in the ${range.label.toLowerCase()}, plus the cost of sales on invoices paid in it.` };
+      explain: `Expenses and cost of sales on paid invoices and ledger sales in the ${range.label.toLowerCase()}.` };
   }
   if (kind === "cash") {
     const rows = [
@@ -187,8 +221,9 @@ export function kpiBreakdown({ kind, invoices = [], expenses = [], toWs, rangeKe
       ...exps.filter((e) => st(e.status) === "paid" && expAt(e) <= now).map((e) => ({ id: e.id, kind: "expense", party: party(e), ref: expRef(e),
         at: expAt(e), amount: -toWs(expAmt(e), e.currency), note: "Expense paid" })),
     ];
+    rows.push(...saleRows);
     return { rows: newestFirst(rows), total: sum(rows), range, link: { label: "Open invoices", to: INVOICES },
-      explain: "Money received on invoices, less their cost of sales and the expenses you have paid, to date." };
+      explain: "Money received on invoices and ledger sales, less cost of sales and paid expenses." };
   }
   if (kind === "receivables") {
     const rows = invs.flatMap((i) => {
@@ -199,9 +234,10 @@ export function kpiBreakdown({ kind, invoices = [], expenses = [], toWs, rangeKe
       return [{ id: i.id, kind: "invoice", party: party(i), ref: ref(i), at: due ?? issuedAt(i), amount: toWs(owed, i.currency), overdue: overdueOf(i),
         note: overdueOf(i) ? "Overdue" : due != null ? "Due" : "Issued" }];
     });
-    rows.sort((a, b) => (b.overdue - a.overdue) || ((a.at || 0) - (b.at || 0)));
+    rows.push(...saleRows);
+    rows.sort((a, b) => (Number(Boolean(b.overdue)) - Number(Boolean(a.overdue))) || ((a.at || 0) - (b.at || 0)));
     return { rows, total: sum(rows), range, link: { label: "Open invoices", to: INVOICES },
-      explain: "What customers still owe on invoices sent, delivered or part paid. Overdue first, then by due date." };
+      explain: "What customers still owe on issued invoices and unpaid ledger sales." };
   }
   if (kind === "risks") {
     const by = {};
@@ -222,7 +258,7 @@ export function kpiBreakdown({ kind, invoices = [], expenses = [], toWs, rangeKe
     if (all > 0 && (top1 >= alertPct || (shares.length >= 2 && top2 >= Math.max(alertPct, 60))))
       computed.push({ key: "concentration", label: "Customer concentration", severity: "high" });
     if (overdue.length) computed.push({ key: "overdue", label: `${overdue.length} overdue invoice${overdue.length === 1 ? "" : "s"}`, severity: "medium" });
-    const cashRows = kpiBreakdown({ kind: "cash", invoices, expenses, toWs, rangeKey, now, refs });
+    const cashRows = kpiBreakdown({ kind: "cash", invoices, expenses, salesLedger, toWs, rangeKey, now, refs });
     if (cashRows.total < 0) computed.push({ key: "cash_negative", label: "Negative cash position", severity: "high" });
     const list = (Array.isArray(risks) ? risks : computed).map((r) => (typeof r === "string" ? { label: r } : r))
       .map((r) => ({ ...r, details: detail[r.key] || [] }));

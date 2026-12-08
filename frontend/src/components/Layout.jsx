@@ -1,18 +1,37 @@
+import { ContentSkeleton } from "./Skeleton";
+import BackToChat from "./BackToChat";
+import { welcomeWords } from "../lib/creditCopy";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { useAuthStore } from "../store/auth";
-import { apiRequest, getApiBaseUrl } from "../api/client";
+import TrialNotice from "./TrialNotice";
+import { apiRequest, apiRequestCached, getApiBaseUrl, invalidateWorkspaceCache } from "../api/client";
+import { claimedEntities, myClaims, separateClaim } from "../lib/directory";
+import { alertDialog, confirmDialog } from "../lib/dialog";
 import logoUrl from "../enterprate-logo.png";
-import { useWorkspaceStore } from "../store/workspace";
-import BusinessAssistant from "./BusinessAssistant";
+import { openWorkspace, useWorkspaceStore, workspaceCurrencyOf } from "../store/workspace";
+import { getAgentSummary } from "../lib/agent";
+import { AgentLauncher } from "./BusinessAssistant";
+import WorkspaceCompletion from "./WorkspaceCompletion";
+import { workspaceCompletion } from "../lib/workspaceCompletion";
 import InviteModal from "./InviteModal";
-import OnboardingModal, { hasSeenOnboarding } from "./OnboardingModal";
-import WorkspacePrompt from "./WorkspacePrompt";
 import { ToastContainer } from "./Toast";
+import WorkspacePrompt from "./WorkspacePrompt";
 import { WorkspaceProfilePanel } from "./WorkspaceProfileCard";
 import { getAcceptedServiceValidationEntry } from "../lib/acceptedValidation";
 import { hasModuleAccess, isPlatformModuleGranted, isPlatformModuleRestricted } from "../lib/permissions";
-import { planHasModuleAccess, planLabel } from "../lib/plans";
+import { accessLabel, planHasModuleAccess } from "../lib/plans";
+
+// Notifications read "27 Oct 2026" and "£216.00", never "10/27/2026" or "GBP216.00" (QA, 30 Oct)
+const noticeDay = (value) => {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+};
+const noticeMoney = (amount, currency) => {
+  try { return new Intl.NumberFormat("en-GB", { style: "currency", currency: currency || "GBP", currencyDisplay: "narrowSymbol", minimumFractionDigits: 2 }).format(Number(amount) || 0); }
+  catch { return `${currency || ""} ${Number(amount || 0).toFixed(2)}`.trim(); }
+};
+import { TipsPrompt } from "../pages/EmailPreferencesPage";
 import { useDemoTour } from "../context/DemoTourContext";
 
 const IS_DEMO = import.meta.env.VITE_DEMO_MODE === "true";
@@ -20,27 +39,20 @@ const IS_LIVE = typeof window !== "undefined" && window.location.hostname === "e
 
 const NAV = [
   { to: "/dashboard", label: "Dashboard", subtitle: "Overview & analytics", icon: "grid", moduleKey: "dashboard" },
+  { to: "/tools", label: "Tool Library", subtitle: "Browse every tool", icon: "tools", moduleKey: null, public: true },
   { to: "/validation", label: "Idea Validation", subtitle: "Validate your concept", icon: "bulb", moduleKey: "validation", public: true },
-  { to: "/simulation", label: "Simulation", subtitle: "Run what-if scenarios", icon: "beaker", moduleKey: "simulation", public: true },
-  { to: "/registration", label: "Business Registration", subtitle: "Legal & compliance", icon: "doc", moduleKey: "registration" },
+  { to: "/operations", label: "Business Operations", subtitle: "Sales, procurement & contracts", icon: "chart", moduleKey: "operations" },
   { to: "/blueprint", label: "Business Blueprints", subtitle: "Plans & documents", icon: "book", moduleKey: "blueprint" },
-  { to: "/catalogue", label: "Catalogue", subtitle: "Products, customers & vendors", icon: "box", moduleKey: "catalogue" },
-  { to: "/financials", label: "Financials", subtitle: "Invoices, receipts, contracts, expenses & quotations", icon: "cash", moduleKey: "financials" },
+  { to: "/simulation", label: "Simulation", subtitle: "Run what-if scenarios", icon: "beaker", moduleKey: "simulation", public: true },
+  { to: "/catalogue", label: "Master records", subtitle: "Products, customers, vendors & employees", icon: "box", moduleKey: "catalogue" },
+  { to: "/registration", label: "Business Registration", subtitle: "Legal & compliance", icon: "doc", moduleKey: "registration" },
   { to: "/integrations", label: "Integrations", subtitle: "Import from external services", icon: "plug", moduleKey: "integrations" },
+  // On the sidebar; only the landing page's top bar leaves it out (the owner, 2 Nov)
   { to: "/marketplace", label: "Marketplace", subtitle: "Discover businesses", icon: "store", moduleKey: null, public: true },
   { to: "/referrals", label: "Referrals", subtitle: "Earn 5% per referral", icon: "share", moduleKey: null, public: true },
 ];
 
 
-function initialsFromEmail(email) {
-  const e = String(email || "").trim();
-  if (!e) return "U";
-  const name = e.split("@")[0] || "U";
-  const parts = name.split(/[.\-_]+/).filter(Boolean);
-  const first = (parts[0] || name)[0] || "U";
-  const second = (parts[1] || "")[0] || "";
-  return (first + second).toUpperCase();
-}
 
 function Icon({ name, className = "h-4 w-4" }) {
   const base = { className, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2" };
@@ -54,6 +66,13 @@ function Icon({ name, className = "h-4 w-4" }) {
     return (
       <svg {...base}>
         <path d="M6 6l12 12M18 6L6 18" />
+      </svg>
+    );
+  if (name === "spark")
+    return (
+      <svg {...base}>
+        <path d="M12 3l1.8 5.4L19 10l-5.2 1.6L12 17l-1.8-5.4L5 10l5.2-1.6z" />
+        <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
       </svg>
     );
   if (name === "grid")
@@ -107,6 +126,13 @@ function Icon({ name, className = "h-4 w-4" }) {
         <path d="M7 7v10" />
         <path d="M17 7v10" />
         <path d="M12 10a2 2 0 1 0 0 4a2 2 0 0 0 0-4Z" />
+      </svg>
+    );
+  if (name === "tools")
+    return (
+      <svg {...base}>
+        <path d="M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4z" />
+        <path d="M17 14v6M14 17h6" />
       </svg>
     );
   if (name === "store")
@@ -207,6 +233,25 @@ function Icon({ name, className = "h-4 w-4" }) {
         <path d="M6 13a6 6 0 0 0 12 0v-2H6v2Z" />
       </svg>
     );
+  if (name === "chart")
+    return (
+      <svg {...base}>
+        <rect x="2" y="10" width="4" height="11" rx="1" />
+        <rect x="9" y="6" width="4" height="15" rx="1" />
+        <rect x="16" y="2" width="4" height="19" rx="1" />
+        <path d="M2 21h20" />
+      </svg>
+    );
+  if (name === "proposals")
+    return (
+      <svg {...base}>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <polyline points="14,2 14,8 20,8" />
+        <line x1="16" y1="13" x2="8" y2="13" />
+        <line x1="16" y1="17" x2="8" y2="17" />
+        <polyline points="10,9 9,9 8,9" />
+      </svg>
+    );
 
   return null;
 }
@@ -219,7 +264,7 @@ function SidebarLink({ item, onClick, forceInactive, locked, tourActive }) {
           <Icon name={item.icon} className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[13px] font-semibold text-slate-500 dark:text-slate-500">{item.label}</div>
+          <div className="text-[13px] font-semibold text-slate-500 dark:text-slate-500 leading-snug">{item.label}</div>
           {item.subtitle && <div className="text-[10px] text-slate-400 dark:text-slate-500 leading-tight mt-0.5">{item.subtitle}</div>}
         </div>
         <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-600 dark:bg-amber-900/30 dark:text-amber-400">Soon</span>
@@ -238,7 +283,7 @@ function SidebarLink({ item, onClick, forceInactive, locked, tourActive }) {
           <Icon name={item.icon} className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[13px] font-semibold text-slate-500 dark:text-slate-500">{item.label}</div>
+          <div className="whitespace-nowrap text-[13px] font-semibold text-slate-500 dark:text-slate-500 leading-snug">{item.label}</div>
           {item.subtitle && <div className="text-[10px] text-slate-400 dark:text-slate-500 leading-tight mt-0.5">{item.subtitle}</div>}
         </div>
         <div className="shrink-0 rounded-full bg-brand-50 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-brand-600 dark:bg-brand-900/20 dark:text-brand-400">
@@ -271,7 +316,7 @@ function SidebarLink({ item, onClick, forceInactive, locked, tourActive }) {
         )}
       </div>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] font-semibold">{item.label}</div>
+        <div className="text-[13px] font-semibold leading-snug">{item.label}</div>
         {item.subtitle && <div className="text-[10px] text-slate-400 dark:text-slate-500 leading-tight mt-0.5">{item.subtitle}</div>}
       </div>
     </NavLink>
@@ -284,13 +329,18 @@ export default function Layout() {
   const token = useAuthStore((s) => s.token);
   const logout = useAuthStore((s) => s.logout);
   const navigate = useNavigate();
+  // With no known workspace (e.g. a brand-new sign-up), hold the page until the
+  // workspace check finishes so the dashboard doesn't flash before the
+  // onboarding redirect. Returning users have a remembered workspace and
+  // render immediately.
+  const [workspaceChecked, setWorkspaceChecked] = useState(() => !!useWorkspaceStore.getState().workspaceId);
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [apiStatus, setApiStatus] = useState("unknown"); // unknown | ok | down
   const [search, setSearch] = useState("");
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [onboardingOpen, setOnboardingOpen] = useState(true);
   const [theme, setTheme] = useState(() => localStorage.getItem("ea_theme") || "system");
   const profileRef = useRef(null);
   const notifRef = useRef(null);
@@ -300,8 +350,24 @@ export default function Layout() {
   const [notifications, setNotifications] = useState([]);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifToasts, setNotifToasts] = useState([]);
+  useEffect(() => {
+    // One toast host for the app (lib/toast.js): the same id replaces its toast in place; at most 2 are kept.
+    function onToast(e) {
+      const { id, kind, title, message, actions } = e.detail || {};
+      if (!message && !title) return;
+      const next = { id: id || `${Date.now()}-${Math.random()}`, kind, title, message, actions };
+      setNotifToasts((t) => (t.some((x) => x.id === next.id) ? t.map((x) => (x.id === next.id ? next : x)) : [...t, next].slice(-2)));
+    }
+    window.addEventListener("ea:toast", onToast);
+    return () => window.removeEventListener("ea:toast", onToast);
+  }, []);
+  // Asked for from anywhere on the Agent card: the business profile, where its name is.
+  useEffect(() => {
+    const open = () => setWorkspaceProfileOpen(true);
+    window.addEventListener("ea:workspace:profile", open);
+    return () => window.removeEventListener("ea:workspace:profile", open);
+  }, []);
   const dismissedNotifIds = useRef(new Set(JSON.parse(localStorage.getItem("ea_notif_dismissed") || "[]")));
-  const seenNotifIds = useRef(new Set(JSON.parse(localStorage.getItem("ea_notif_seen") || "[]")));
   const [helpOpen, setHelpOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [helpName, setHelpName] = useState("");
@@ -321,6 +387,7 @@ export default function Layout() {
   const [workspaceGateOpen, setWorkspaceGateOpen] = useState(false);
   const [workspaceGateReturn, setWorkspaceGateReturn] = useState("/dashboard");
   const [workspaceSwitcherOpen, setWorkspaceSwitcherOpen] = useState(false);
+  const [claimedInWorkspaces, setClaimedInWorkspaces] = useState([]);      // the card's list: businesses claimed into a workspace already there
   const [allWorkspaces, setAllWorkspaces] = useState([]);
   const [switchingId, setSwitchingId] = useState(null);
   const creditBalance = useAuthStore((s) => s.creditBalance);
@@ -337,6 +404,16 @@ export default function Layout() {
   const memberPermissions = useWorkspaceStore((s) => s.memberPermissions);
   const memberWorkspaceName = useWorkspaceStore((s) => s.memberWorkspaceName);
 
+  const setWsDoc = useWorkspaceStore((s) => s.setWsDoc);
+  // Workspace profile completion for the workspace card. The shared document is cleared after
+  // every save, so the last measured value is kept until the fresh one arrives (no flicker).
+  const wsDocForCompletion = useWorkspaceStore((s) => s.wsDoc);
+  const [completion, setCompletion] = useState(null);
+  useEffect(() => {
+    if (!workspaceId) { setCompletion(null); return; }
+    if (wsDocForCompletion && wsDocForCompletion.id === workspaceId) setCompletion(workspaceCompletion(wsDocForCompletion.data));
+  }, [wsDocForCompletion, workspaceId]);
+  const clearWsDoc = useWorkspaceStore((s) => s.clearWsDoc);
   const setWorkspaceId = useWorkspaceStore((s) => s.setWorkspaceId);
   const setWorkspaceName = useWorkspaceStore((s) => s.setWorkspaceName);
   const setWorkspaceLogo = useWorkspaceStore((s) => s.setWorkspaceLogo);
@@ -354,18 +431,17 @@ export default function Layout() {
   const setValidation = useWorkspaceStore((s) => s.setValidation);
   const setMemberMode = useWorkspaceStore((s) => s.setMemberMode);
   const clearMemberMode = useWorkspaceStore((s) => s.clearMemberMode);
+  const refreshWorkspaceData = useWorkspaceStore((s) => s.refreshWorkspaceData);
 
   const enableHealthCheck = String(import.meta.env.ENABLE_HEALTH_CHECK ?? "false").toLowerCase() === "true";
   const acceptedAny = decisionStatus === "accepted" || serviceDecisionStatus === "accepted";
   const rejectedAny = decisionStatus === "rejected" || serviceDecisionStatus === "rejected";
+  const userName = useAuthStore((s) => s.name);
   const workspaceDisplayName = isMemberMode
     ? (memberWorkspaceName || "Shared workspace")
-    : (workspaceCompanyName || workspaceName || "My workspace");
+    : (workspaceCompanyName || workspaceName || userName || "My workspace");
   const email = useAuthStore((s) => s.email);
 
-  useEffect(() => {
-    if (email && hasSeenOnboarding(email)) setOnboardingOpen(false);
-  }, [email]);
 
   useEffect(() => {
     if (!workspaceSwitcherOpen) return;
@@ -378,15 +454,28 @@ export default function Layout() {
     return () => document.removeEventListener("mousedown", handleClick);
   }, [workspaceSwitcherOpen]);
 
-  const userName = useAuthStore((s) => s.name);
   const userPicture = useAuthStore((s) => s.picture);
+  // If the avatar image fails to load, show the user's initials instead of broken alt text.
+  const [avatarFailedSrc, setAvatarFailedSrc] = useState(null);
+  const avatarSrc = useWorkspaceStore((st) => st.workspaceLogo) || userPicture || null;
   const platformRestrictions = useAuthStore((s) => s.platformRestrictions);
   const platformGrants = useAuthStore((s) => s.platformGrants);
   const refreshGrants = useAuthStore((s) => s.refreshGrants);
   const subscription = useAuthStore((s) => s.subscription);
   const profileInitials = userName
-    ? (userName.trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase() || initialsFromEmail(email))
-    : initialsFromEmail(email);
+    ? (userName.trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase() || "U")
+    : "U";
+
+  // Inside the app shell only the content area scrolls. If the browser ever scrolls the
+  // page itself (e.g. to bring a focused field into view), put it straight back so the
+  // top bar is never pushed out of sight.
+  useEffect(() => {
+    const keepPageAtTop = () => {
+      if (window.scrollY || window.scrollX) window.scrollTo(0, 0);
+    };
+    window.addEventListener("scroll", keepPageAtTop, { passive: true });
+    return () => window.removeEventListener("scroll", keepPageAtTop);
+  }, []);
 
   useEffect(() => {
     if (theme === "dark") document.documentElement.classList.add("dark");
@@ -494,27 +583,9 @@ export default function Layout() {
     };
   }, [enableHealthCheck]);
 
-  useEffect(() => {
-    if (!token) return;
-    let cancelled = false;
-
-    async function validateSession() {
-      try {
-        await apiRequest("/auth/me", "GET");
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e || "");
-        if (!cancelled && msg.startsWith("HTTP 401:")) {
-          logout();
-          navigate("/login", { replace: true });
-        }
-      }
-    }
-
-    validateSession();
-    return () => {
-      cancelled = true;
-    };
-  }, [token, logout, navigate]);
+  // The session is confirmed once when the app starts (store/auth.js hydrate). After that,
+  // a 401 from any request re-checks /auth/me and signs out only if the server refuses it;
+  // the route guard in App.jsx then sends the user to /login.
 
   useEffect(() => {
     if (!token) return;
@@ -532,17 +603,20 @@ export default function Layout() {
     }
 
     fetchCredits();
-    const id = setInterval(fetchCredits, 60000);
+    // One balance everywhere (the owner's QA, 21 Oct: the sidebar said 479 while a price said 454): refreshed every 20 s,
+    // on coming back to the page, and whenever a price or a spend is shown.
+    const id = setInterval(fetchCredits, 20000);
+    const onBack = () => { if (document.visibilityState !== "hidden") fetchCredits(); };
     window.addEventListener("ea:credits:refresh", fetchCredits);
+    window.addEventListener("focus", onBack);
+    document.addEventListener("visibilitychange", onBack);
     return () => {
       cancelled = true;
       clearInterval(id);
       window.removeEventListener("ea:credits:refresh", fetchCredits);
+      window.removeEventListener("focus", onBack);
+      document.removeEventListener("visibilitychange", onBack);
     };
-  }, [token]);
-
-  useEffect(() => {
-    if (token) refreshGrants();
   }, [token]);
 
   useEffect(() => {
@@ -574,17 +648,44 @@ export default function Layout() {
         }
       }
 
+      const inboxRequest = apiRequest("/proposals/inbox", "GET").catch(() => null); // non-fatal
       try {
         // If user already has a workspace selected, reload that specific one.
         // Only fall back to /me (most-recently-updated) when nothing is pinned.
         const pinnedId = useWorkspaceStore.getState().workspaceId;
-        const ws = pinnedId
-          ? await apiRequest(`/validation/${pinnedId}`, "GET")
-          : await apiRequest("/validation/me", "GET");
-        if (cancelled || !ws) return;
+        const { ws, lost } = await openWorkspace(pinnedId);
+        if (cancelled) return;
+        if (lost) {
+          // The workspace they were in has been closed: carry on in another one, or create a new one.
+          const gone = useWorkspaceStore.getState().workspaceName || "That workspace";
+          useWorkspaceStore.getState().setWorkspaceId(null);
+          if (ws) {
+            window.dispatchEvent(new CustomEvent("ea:toast", { detail: { kind: "info", title: "Workspace closed", message: `${gone} is no longer available on your account. You're now in ${ws.name || "your other workspace"}.` } }));
+          } else {
+            const shared = await apiRequest("/workspace/me/memberships", "GET").catch(() => []);
+            if (cancelled) return;
+            if (Array.isArray(shared) && shared.length > 0) throw new Error("HTTP 404: closed, and a shared workspace is left");
+            setWorkspaceName(null);
+            setWorkspaceLogo(null);
+            navigate("/onboarding?next=%2Fdashboard&workspace_closed=1", { replace: true });
+            return;
+          }
+        }
+
+        // First sign-in (or a workspace that was never set up): show the
+        // stepped workspace form once. Finishing or skipping it records
+        // data.onboarding, so this never repeats.
+        const needsOnboarding = !ws || (!ws?.data?.workspace_profile && !ws?.data?.onboarding);
+        if (needsOnboarding && !demoTour?.active && !isDemoUser) {
+          const here = `${location.pathname}${location.search}`;
+          navigate(`/onboarding?next=${encodeURIComponent(here || "/dashboard")}`, { replace: true });
+          return;
+        }
+        if (!ws) return;
 
         // User has their own workspace — owner mode
         clearMemberMode();
+        setWsDoc(ws); // share with BizOps / Catalogue (session-only, never persisted)
         setWorkspaceId(ws.id || null);
         setWorkspaceName(ws.name || null);
         setWorkspaceLogo(ws?.data?.workspace_profile?.logo_data_url || null);
@@ -602,47 +703,28 @@ export default function Layout() {
               .filter((i) => !i.archived && i.due_date && String(i.status || "").toLowerCase() !== "paid" && new Date(i.due_date) < today)
               .map((i) => ({ ...i, _notifType: "overdue" }))
           : [];
+        // New proposal submissions are added when they arrive (requested alongside the
+        // workspace, above), so the page never waits on them.
         const dismissed = dismissedNotifIds.current;
-        let proposalNotifs = [];
-        try {
-          const inbox = await apiRequest("/proposals/inbox", "GET");
-          proposalNotifs = (inbox?.items || [])
+        const visible = (list) => list.filter((n) => !dismissed.has(`${n._notifType}-${n.id}`));
+        setNotifications(visible([...overdueInvoices, ...pendingRfqs]));
+        inboxRequest.then((inboxData) => {
+          if (cancelled || !inboxData) return;
+          const inboxItems = Array.isArray(inboxData?.items) ? inboxData.items : Array.isArray(inboxData) ? inboxData : [];
+          const newProposals = inboxItems
             .filter((p) => p.status === "SUBMITTED" && !p.viewed_at)
             .map((p) => ({ ...p, _notifType: "proposal" }));
-        } catch { /* proposals optional — never block the app shell */ }
-        let clarifyNotifs = [];
-        try {
-          const act = await apiRequest("/proposals/activity", "GET");
-          clarifyNotifs = (act?.items || [])
-            .filter((p) => p.status === "CLARIFICATION_REQUESTED")
-            .map((p) => ({ ...p, _notifType: "clarification" }));
-        } catch { /* optional */ }
-        const nextNotifs = [...overdueInvoices, ...pendingRfqs, ...proposalNotifs, ...clarifyNotifs].filter(
-          (n) => !dismissed.has(`${n._notifType}-${n.id}`)
-        );
-        setNotifications(nextNotifs);
-        // Pop a toast for proposal / clarification items not seen before.
-        if (!cancelled) {
-          const fresh = nextNotifs.filter(
-            (n) => (n._notifType === "proposal" || n._notifType === "clarification") &&
-              !seenNotifIds.current.has(`${n._notifType}-${n.id}`)
-          );
-          if (fresh.length) {
-            setNotifToasts((t) => [
-              ...t,
-              ...fresh.map((n) => ({
-                id: `${n._notifType}-${n.id}`,
-                kind: "info",
-                title: n._notifType === "clarification" ? "Clarification requested" : "New proposal",
-                message: n._notifType === "clarification"
-                  ? `${n.recipient_name || "A business"} asked for clarification${n.request_title ? ` on “${n.request_title}”` : ""}.`
-                  : `${n.proposer_name || "A business"} sent you a proposal${n.request_title ? ` for “${n.request_title}”` : ""}.`,
-              })),
-            ]);
-            fresh.forEach((n) => seenNotifIds.current.add(`${n._notifType}-${n.id}`));
-            localStorage.setItem("ea_notif_seen", JSON.stringify([...seenNotifIds.current]));
-          }
-        }
+          setNotifications((had) => visible([...overdueInvoices, ...pendingRfqs, ...newProposals, ...had.filter((n) => n._notifType?.startsWith("agent"))]));
+        });
+        // P1.15: what the Agent needs, in the bell too, each opening its Agent Centre tab.
+        getAgentSummary(ws.id).then((sum) => {
+          if (cancelled || !sum) return;
+          const agent = [
+            ...(sum.needs_approval_count ? [{ id: `a${sum.needs_approval_count}`, _notifType: "agent_approval", count: sum.needs_approval_count }] : []),
+            ...(sum.needs_input_count ? [{ id: `i${sum.needs_input_count}`, _notifType: "agent_input", count: sum.needs_input_count }] : []),
+          ];
+          setNotifications((had) => visible([...had.filter((n) => !n._notifType?.startsWith("agent")), ...agent]));
+        }).catch(() => {});
         const status = ws?.data?.decision?.status;
         if (status === "accepted" || status === "rejected") setDecisionStatus(status);
         else setDecisionStatus(null);
@@ -658,11 +740,9 @@ export default function Layout() {
         setDraftIdeaValidation(ws?.data?.draft_idea_validation ?? null);
         if (!acceptedServiceEntry?.payload) setDraftServiceIdea(ws?.data?.draft_service_idea ?? null);
         if (ws?.data?.inputs || ws?.data?.assumptions) setInputs(ws.data.inputs || ws.data.assumptions);
-        const currency =
-          ws?.data?.idea_validation?.context?.currency ||
-          ws?.data?.business_profile?.currency ||
-          ws?.data?.business_context?.currency;
+        const currency = workspaceCurrencyOf(ws?.data);
         if (currency) setCurrency(currency);
+        refreshWorkspaceData(); // signal data-dependent pages (e.g. Dashboard) to re-fetch
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e || "");
         if (msg.startsWith("HTTP 404:")) {
@@ -706,18 +786,19 @@ export default function Layout() {
       }
     }
 
-    loadWorkspace();
+    useWorkspaceStore.getState().beginWorkspaceCheck();
+    loadWorkspace().finally(() => { useWorkspaceStore.getState().endWorkspaceCheck(); if (!cancelled) setWorkspaceChecked(true); });
     window.addEventListener("ea:workspace:refresh", loadWorkspace);
     return () => {
       cancelled = true;
       window.removeEventListener("ea:workspace:refresh", loadWorkspace);
     };
-  }, [token, email, setCurrency, setDecisionStatus, setDraftIdeaValidation, setDraftServiceIdea, setIdeaValidation, setInputs, setServiceDecisionStatus, setValidation, setWorkspaceId, setWorkspaceLogo, setWorkspaceName, setWorkspaceOwnerEmail, setWorkspaceLoadedAt, setMemberMode, clearMemberMode]);
+  }, [token, email, setCurrency, setDecisionStatus, setDraftIdeaValidation, setDraftServiceIdea, setIdeaValidation, setInputs, setServiceDecisionStatus, setValidation, setWorkspaceId, setWorkspaceLogo, setWorkspaceName, setWorkspaceOwnerEmail, setWorkspaceLoadedAt, setMemberMode, clearMemberMode, refreshWorkspaceData]);
 
   const filteredNav = useMemo(() => {
     const q = String(search || "").trim().toLowerCase();
     const visibleNav = IS_LIVE ? NAV.filter((i) => !i.hideOnLive) : NAV;
-    const base = !q ? visibleNav : visibleNav.filter((i) => `${i.label} ${i.subtitle}`.toLowerCase().includes(q));
+    const base = !q ? visibleNav : visibleNav.filter((i) => `${i.label} ${i.subtitle} ${i.keywords || ""}`.toLowerCase().includes(q));
     return base.map((item) => {
       if (item.public) return { ...item, locked: false, planLocked: false };
       const planLocked = !planHasModuleAccess(
@@ -743,17 +824,19 @@ export default function Layout() {
     if (path.startsWith("/blueprint")) return "blueprint";
     if (path.startsWith("/simulation")) return "simulation";
     if (path.startsWith("/catalogue")) return "catalogue";
-    if (path.startsWith("/financials")) return "financials";
+    if (path.startsWith("/operations")) return "financials";
     if (path.startsWith("/registration")) return "registration";
     if (path.startsWith("/integrations")) return "integrations";
     if (path.startsWith("/reports")) return "reports";
+    if (path.startsWith("/business-plan") || path.startsWith("/live-plan")) return "live_plan";
     return null;
   }, [location.pathname]);
 
-  const isCurrentRoutePlanLocked = currentRouteModuleKey
+  const trialExpired = (subscription?.status === "expired" || (subscription?.access_source === "14-day trial" && creditInfo?.trial_status === "expired")) && !["/account", "/credits", "/pricing"].some(path => location.pathname.startsWith(path));
+  const isCurrentRoutePlanLocked = (currentRouteModuleKey
     ? !planHasModuleAccess(subscription?.plan_key ?? "free_trial", currentRouteModuleKey, subscription?.status ?? "trial")
     && !isPlatformModuleGranted(currentRouteModuleKey, platformGrants)
-    : false;
+    : false);
 
   const isCurrentRouteLocked =
     (currentRouteModuleKey && isPlatformModuleRestricted(currentRouteModuleKey, platformRestrictions)) ||
@@ -764,8 +847,45 @@ export default function Layout() {
     location.pathname === "/validation" &&
     new URLSearchParams(location.search).get("from") === "module";
 
+  const switchToWorkspace = (ws) => {
+    if (!ws || ws.id === workspaceId) { setWorkspaceSwitcherOpen(false); return; }
+    setSwitchingId(ws.id);
+    try {
+      setWorkspaceId(ws.id);
+      setWorkspaceName(ws.name || null);
+      setWorkspaceLogo(ws.data?.workspace_profile?.logo_data_url || null);
+      setWorkspaceCompanyName(ws.data?.workspace_profile?.company_name || null);
+      setDecisionStatus(ws.data?.decision_status || null);
+      setServiceDecisionStatus(ws.data?.service_decision_status || null);
+      setCurrency(workspaceCurrencyOf(ws.data) || null);
+      clearMemberMode();
+      invalidateWorkspaceCache();
+      window.dispatchEvent(new Event("ea:workspace:refresh"));
+    } finally {
+      setSwitchingId(null);
+      setWorkspaceSwitcherOpen(false);
+    }
+  };
+
+  // A business claimed into another workspace has nothing to switch to until it has its own.
+  const giveOwnWorkspace = async (c) => {
+    setWorkspaceSwitcherOpen(false);
+    const yes = await confirmDialog(`${c.name} gets its own workspace to switch to, and its profile, services and unanswered requests move there. ${c.inside} keeps its own records, and any request it has already answered.`,
+      { title: `Give ${c.name} its own workspace?`, confirmLabel: "Create workspace" });
+    if (!yes) return;
+    try {
+      const made = await separateClaim(c.id);
+      invalidateWorkspaceCache();
+      switchToWorkspace(await apiRequest(`/validation/${made.business_id}`, "GET"));
+      setMobileOpen(false);
+      navigate("/dashboard");
+    } catch (e) {
+      alertDialog(e instanceof Error ? e.message.replace(/^HTTP \d+:\s*/, "") : "That couldn't be done just now. Nothing was changed.");
+    }
+  };
+
   const Sidebar = (
-    <aside className="flex h-full min-h-0 w-[260px] flex-col overflow-y-auto border-r border-slate-200 bg-white px-4 py-4 dark:border-slate-800 dark:bg-slate-950 lg:w-[280px] lg:px-5">
+    <aside className="flex h-full min-h-0 w-[300px] max-w-[85vw] flex-col overflow-y-auto border-r border-slate-200 bg-white px-4 py-4 dark:border-slate-800 dark:bg-slate-950 lg:w-[260px] lg:max-w-none xl:w-[320px] xl:px-5">
       <div className="mx-1 flex items-start justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -775,7 +895,7 @@ export default function Layout() {
             <span className="rounded-md bg-brand-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand-700">Beta</span>
           </div>
         </div>
-        <button className="md:hidden rounded-xl p-2 text-slate-600 hover:bg-slate-100" onClick={() => setMobileOpen(false)}>
+        <button className="lg:hidden rounded-xl p-2 text-slate-600 hover:bg-slate-100" aria-label="Close menu" onClick={() => setMobileOpen(false)}>
           <Icon name="x" />
         </button>
       </div>
@@ -803,17 +923,7 @@ export default function Layout() {
           <SidebarLink
             key={item.to}
             item={item}
-            onClick={(e) => {
-              const allowWithoutWorkspace = item.public && (item.to === "/marketplace" || item.to === "/referrals");
-              if (!workspaceId && !allowWithoutWorkspace) {
-                e.preventDefault();
-                setWorkspaceGateReturn(item.to);
-                setWorkspaceGateOpen(true);
-                setMobileOpen(false);
-                return;
-              }
-              setMobileOpen(false);
-            }}
+            onClick={() => setMobileOpen(false)}
             forceInactive={item.to === "/validation" && isCreateWorkspaceRoute}
             locked={item.locked}
             tourActive={
@@ -824,7 +934,7 @@ export default function Layout() {
         ))}
       </nav>
 
-      <div data-tour="workspace-panel" className="mt-3 max-h-[45%] shrink-0 overflow-y-auto rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900/70 dark:ring-slate-800">
+      <div data-tour="workspace-panel" className={`mt-3 shrink-0 ${workspaceSwitcherOpen ? "" : "max-h-[45%] overflow-y-auto"} rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900/70 dark:ring-slate-800`}>
         <div className="flex items-center justify-between">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
             {isMemberMode ? "Shared workspace" : "Workspace"}
@@ -842,7 +952,7 @@ export default function Layout() {
             </div>
           ) : null}
         </div>
-        <div className="relative mt-2" ref={workspaceSwitcherRef}>
+        <div className="relative mt-2 flex items-center gap-2" ref={workspaceSwitcherRef}>
           <button
             type="button"
             onClick={async () => {
@@ -853,20 +963,24 @@ export default function Layout() {
               }
               if (workspaceSwitcherOpen) { setWorkspaceSwitcherOpen(false); return; }
               try {
-                const list = await apiRequest("/validation/list", "GET");
+                const [list, claims] = await Promise.all([apiRequest("/validation/list", "GET"), myClaims().catch(() => null)]);
                 setAllWorkspaces(list || []);
-              } catch { setAllWorkspaces([]); }
+                setClaimedInWorkspaces(claimedEntities(claims?.items, list));
+              } catch { setAllWorkspaces([]); setClaimedInWorkspaces([]); }
               setWorkspaceSwitcherOpen(true);
             }}
-            className="flex w-full items-center justify-between gap-1 text-left text-base font-semibold text-slate-900 dark:text-slate-100 hover:text-brand-600 dark:hover:text-brand-400 transition-colors"
+            className="flex min-w-0 flex-1 items-center justify-between gap-1 text-left text-base font-semibold text-slate-900 dark:text-slate-100 hover:text-brand-600 dark:hover:text-brand-400 transition-colors"
           >
             <span className="truncate">{workspaceDisplayName}</span>
             {workspaceId && (
               <svg className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${workspaceSwitcherOpen ? "rotate-180" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M6 9l6 6 6-6"/></svg>
             )}
           </button>
+          {workspaceId && !isMemberMode && (
+            <WorkspaceCompletion completion={completion} onClick={() => setMobileOpen(false)} />
+          )}
           {workspaceSwitcherOpen && (
-            <div className="absolute bottom-full left-0 z-50 mb-1 w-full rounded-xl border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900 overflow-hidden">
+            <div data-workspace-list className="absolute bottom-full left-0 z-50 mb-1 max-h-64 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900">
               {allWorkspaces.length === 0 && (
                 <div className="px-3 py-2 text-[12px] text-slate-400">No workspaces found</div>
               )}
@@ -878,24 +992,7 @@ export default function Layout() {
                     key={ws.id}
                     type="button"
                     disabled={switchingId != null}
-                    onClick={async () => {
-                      if (isActive) { setWorkspaceSwitcherOpen(false); return; }
-                      setSwitchingId(ws.id);
-                      try {
-                        setWorkspaceId(ws.id);
-                        setWorkspaceName(ws.name || null);
-                        setWorkspaceLogo(ws.data?.workspace_profile?.logo_data_url || null);
-                        setWorkspaceCompanyName(ws.data?.workspace_profile?.company_name || null);
-                        setDecisionStatus(ws.data?.decision_status || null);
-                        setServiceDecisionStatus(ws.data?.service_decision_status || null);
-                        setCurrency(ws.data?.currency || "GBP");
-                        clearMemberMode();
-                        window.dispatchEvent(new Event("ea:workspace:refresh"));
-                      } finally {
-                        setSwitchingId(null);
-                        setWorkspaceSwitcherOpen(false);
-                      }
-                    }}
+                    onClick={() => switchToWorkspace(ws)}
                     className={`flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] transition hover:bg-slate-50 dark:hover:bg-slate-800 ${isActive ? "bg-brand-50 dark:bg-brand-900/20" : ""}`}
                   >
                     <span className={`flex-1 truncate font-medium ${isActive ? "text-brand-700 dark:text-brand-400" : "text-slate-700 dark:text-slate-300"}`}>{name}</span>
@@ -904,6 +1001,15 @@ export default function Layout() {
                   </button>
                 );
               })}
+              {claimedInWorkspaces.length > 0 && <p className="border-t border-slate-100 px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:border-slate-800">Claimed businesses</p>}
+              {claimedInWorkspaces.map((c) => (
+                <button key={c.id} type="button" disabled={switchingId != null} data-claimed-entity
+                  onClick={() => giveOwnWorkspace(c)}
+                  className="flex w-full flex-col px-3 py-2 text-left text-[13px] transition hover:bg-slate-50 dark:hover:bg-slate-800">
+                  <span className="w-full truncate font-medium text-slate-700 dark:text-slate-300">{c.name}</span>
+                  <span className="w-full truncate text-[11px] text-slate-500">in {c.inside}</span>
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -943,8 +1049,8 @@ export default function Layout() {
                       <path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14 2 9.27l6.91-1.01L12 2Z" />
                     </svg>
                     {platformGrants.length > 0 && ["free_trial", "explorer", "expired", ""].includes(subscription?.plan_key ?? "")
-                      ? "Privileged"
-                      : planLabel(subscription?.plan_key, subscription?.status)}
+                      ? "Explorer + extra access"
+                      : accessLabel(subscription)}
                   </button>
                   {platformGrants.length === 0 && (!subscription?.plan_key || ["free_trial", "explorer"].includes(subscription.plan_key)) && (
                     <button
@@ -958,6 +1064,16 @@ export default function Layout() {
                 </>
               )}
             </div>
+            {/* A paid plan that ended with no renewal, said plainly with the way back (the owner, 31 Oct: "the plan didn't
+                expire, no notification") */}
+            {subscription?.lapsed_plan_key && (
+              <p className="mt-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[11.5px] leading-snug text-amber-900 dark:bg-amber-900/20 dark:text-amber-200" data-plan-lapsed>
+                Your {accessLabel({ plan_key: subscription.lapsed_plan_key, status: "active" })} plan ended
+                {subscription.lapsed_at ? ` on ${new Date(subscription.lapsed_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}` : ""} as no payment came through.
+                Your work is all kept.{" "}
+                <button type="button" onClick={() => navigate("/pricing")} className="font-semibold underline">Renew it</button>
+              </p>
+            )}
             <button
               type="button"
               onClick={() => navigate("/credits")}
@@ -975,7 +1091,7 @@ export default function Layout() {
                   : <span className="inline-block h-3.5 w-16 rounded bg-brand-200 dark:bg-slate-600 animate-pulse" />}
               </div>
               {creditInfo?.plan_code === "explorer" && platformGrants.length === 0 && (
-                <div className="text-[10px] text-brand-400 dark:text-brand-500 mt-0.5">Free trial allocation</div>
+                <div className="text-[10px] text-brand-400 dark:text-brand-500 mt-0.5" data-welcome-credits>{welcomeWords(creditInfo)}</div>
               )}
             </button>
             {showInviteUpgrade ? (
@@ -1020,23 +1136,25 @@ export default function Layout() {
   );
 
   return (
-    <div className="relative h-[100dvh] overflow-hidden bg-slate-50 dark:bg-slate-950">
+    // overflow-clip (not hidden): these containers can't be scrolled even programmatically,
+    // e.g. by the browser bringing a focused field into view, so the top bar never shifts.
+    <div className="relative h-[100dvh] overflow-clip bg-slate-50 dark:bg-slate-950">
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-purple-50 via-blue-50 to-purple-50 dark:from-slate-900 dark:via-slate-950 dark:to-slate-900" />
       <div className="pointer-events-none absolute -top-24 left-1/3 h-72 w-72 -translate-x-1/2 rounded-full bg-purple-200/35 blur-3xl dark:bg-purple-900/30" />
       <div className="pointer-events-none absolute -bottom-24 left-2/3 h-72 w-72 -translate-x-1/2 rounded-full bg-blue-200/30 blur-3xl dark:bg-blue-900/20" />
 
-      <div className="relative flex h-full w-full overflow-hidden">
-        <div className="hidden h-full min-h-0 md:block">{Sidebar}</div>
+      <div className="relative flex h-full w-full overflow-clip">
+        <div className="hidden h-full min-h-0 lg:block">{Sidebar}</div>
 
         {mobileOpen ? (
-          <div className="fixed inset-0 z-50 md:hidden">
+          <div className="fixed inset-0 z-50 lg:hidden">
             <div className="absolute inset-0 bg-slate-900/40" onClick={() => setMobileOpen(false)} />
             <div className="absolute inset-y-0 left-0">{Sidebar}</div>
           </div>
         ) : null}
 
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/80 backdrop-blur dark:border-slate-800 dark:bg-slate-950/80">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
+          <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/80 backdrop-blur dark:border-slate-800 dark:bg-slate-950/80">
             {/* Sandbox mode banner */}
             {isDemoUser && (
               <div className="flex items-center justify-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-[11.5px] font-medium text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/20 dark:text-amber-300">
@@ -1070,8 +1188,8 @@ export default function Layout() {
                 <span>You're viewing <strong>{memberWorkspaceName || "a shared workspace"}</strong> as a guest. Only your granted modules are accessible.</span>
               </div>
             )}
-            <div className="flex items-center justify-between gap-3 px-4 py-3 md:px-6">
-              <div className="flex items-center gap-2 md:hidden">
+            <div className="relative flex items-center justify-between gap-1.5 px-4 py-3 sm:gap-3 md:px-6">
+              <div className="flex items-center gap-2 lg:hidden">
                 <button
                   className="rounded-xl p-2 text-slate-700 hover:bg-slate-100"
                   onClick={() => setMobileOpen(true)}
@@ -1082,29 +1200,76 @@ export default function Layout() {
               </div>
 
               <div className="flex min-w-0 flex-1 items-center gap-3">
-                <div className="w-full max-w-[220px] md:max-w-xs">
+                <button
+                  type="button"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50 sm:hidden dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                  aria-label="Search modules"
+                  onClick={() => setMobileSearchOpen(true)}
+                >
+                  <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></svg>
+                </button>
+                <div className="hidden w-full max-w-xs sm:block">
                   <input
                     className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-900 shadow-sm outline-none ring-brand-200 focus:ring dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
                     placeholder="Search modules..."
+                    aria-label="Search modules"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
                 </div>
               </div>
 
+              {mobileSearchOpen && (
+                <div className="absolute inset-0 z-10 flex items-center gap-2 bg-white px-4 sm:hidden dark:bg-slate-950">
+                  <input
+                    autoFocus
+                    className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-900 shadow-sm outline-none ring-brand-200 focus:ring dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+                    placeholder="Search modules..."
+                    aria-label="Search modules"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Escape") { setSearch(""); setMobileSearchOpen(false); } }}
+                  />
+                  <button type="button" aria-label="Close search" onClick={() => { setSearch(""); setMobileSearchOpen(false); }}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <Icon name="x" />
+                  </button>
+                </div>
+              )}
+
+              {/* While the sidebar is a drawer, matching modules are listed here instead. */}
+              {String(search || "").trim() && (
+                <ul className="absolute inset-x-4 top-full z-30 mt-1 max-h-[60vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1 shadow-xl lg:hidden dark:border-slate-800 dark:bg-slate-900">
+                  {filteredNav.length === 0 ? (
+                    <li className="px-3 py-2.5 text-sm text-slate-500">No modules match "{search}".</li>
+                  ) : filteredNav.map((item) => (
+                    <li key={item.to}>
+                      <button type="button"
+                        onClick={() => { setSearch(""); setMobileSearchOpen(false); navigate(item.to); }}
+                        className="flex w-full flex-col rounded-xl px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">{item.label}</span>
+                        <span className="text-[12px] text-slate-500">{item.subtitle}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
               {/* Feedback */}
               <div className="relative shrink-0" ref={feedbackRef}>
                 <button
                   type="button"
+                  aria-label="Feedback"
                   onClick={() => {
                     setFeedbackOpen((v) => !v);
                     setHelpOpen(false);
                     setFeedbackSent(false);
                     setFeedbackError(null);
                   }}
-                  className="relative flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-medium text-slate-600 shadow-sm hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-[12px] font-medium text-slate-600 shadow-sm hover:bg-slate-50 sm:w-auto sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
-                  Feedback
+                  <svg className="h-4 w-4 sm:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 4h16v12H9l-5 4V4Z"/><path d="M8 8h8M8 12h5"/></svg>
+                  <span className="hidden sm:inline">Feedback</span>
                 </button>
                 {feedbackOpen && (
                   <div className="absolute right-0 top-11 z-30 w-80 max-w-[calc(100vw-1rem)] rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
@@ -1287,65 +1452,42 @@ export default function Layout() {
                     <div className="max-h-80 overflow-auto">
                       {notifications.length ? (
                         notifications.map((notif) => {
-                          const destination = notif._notifType === "overdue"
-                            ? `/financials?tab=invoices`
-                            : (notif._notifType === "proposal" || notif._notifType === "clarification")
-                              ? `/financials?tab=proposals`
-                              : `/financials?tab=quotations`;
+                          const destination = notif._notifType === "agent_approval" ? "/agent?tab=approval"
+                            : notif._notifType === "agent_input" ? "/agent?tab=needs-you"
+                            : notif._notifType === "overdue"
+                            ? `/operations?tab=Sales&sub=Invoices`
+                            : notif._notifType === "rfq"
+                            ? `/operations?tab=Sales&sub=Quotations`
+                            : `/operations?tab=Procurement&sub=Inbox`;
                           return (
                             <button
                               key={`${notif._notifType}-${notif.id}`}
                               type="button"
                               className="flex w-full flex-col items-start gap-0.5 border-b border-slate-100 px-4 py-3 text-left last:border-0 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800"
                               onClick={() => {
-                                const key = `${notif._notifType}-${notif.id}`;
-                                dismissedNotifIds.current.add(key);
-                                localStorage.setItem("ea_notif_dismissed", JSON.stringify([...dismissedNotifIds.current]));
-                                setNotifications((prev) => prev.filter((n) => !(n._notifType === notif._notifType && n.id === notif.id)));
                                 setNotifOpen(false);
                                 navigate(destination);
                               }}
                             >
-                              {notif._notifType === "overdue" ? (
+                              {notif._notifType?.startsWith("agent") ? (
+                                <span className="text-[12px] font-semibold text-slate-800 dark:text-slate-100" data-agent-notification>
+                                  {notif._notifType === "agent_approval" ? `${notif.count} waiting for your approval` : `${notif.count} task${notif.count === 1 ? "" : "s"} need${notif.count === 1 ? "s" : ""} your answer`}</span>
+                              ) : notif._notifType === "overdue" ? (
                                 <>
                                   <div className="flex w-full items-center justify-between gap-2">
                                     <span className="text-[12px] font-semibold text-slate-800 dark:text-slate-100">{notif.customer_name || "Invoice"}</span>
                                     <span className="shrink-0 rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:bg-rose-900/30 dark:text-rose-400">Overdue</span>
                                   </div>
                                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                    Invoice overdue since {new Date(notif.due_date).toLocaleDateString()}
+                                    Invoice overdue since {noticeDay(notif.due_date)}
                                   </span>
                                   {notif.total_amount != null && (
                                     <span className="text-[10px] text-slate-400">
-                                      {notif.currency || ""}{Number(notif.total_amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                      {noticeMoney(notif.total_amount, notif.currency)}
                                     </span>
                                   )}
                                 </>
-                              ) : notif._notifType === "proposal" ? (
-                                <>
-                                  <div className="flex w-full items-center justify-between gap-2">
-                                    <span className="text-[12px] font-semibold text-slate-800 dark:text-slate-100">{notif.proposer_name || "A business"}</span>
-                                    <span className="shrink-0 rounded-md bg-brand-50 px-1.5 py-0.5 text-[10px] font-semibold text-brand-600 dark:bg-brand-900/30 dark:text-brand-400">Proposal</span>
-                                  </div>
-                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                    New proposal{notif.request_title ? ` for “${notif.request_title}”` : ""}
-                                  </span>
-                                  <span className="text-[10px] text-slate-400">{notif.submitted_at ? new Date(notif.submitted_at).toLocaleDateString() : ""}</span>
-                                </>
-                              ) : notif._notifType === "clarification" ? (
-                                <>
-                                  <div className="flex w-full items-center justify-between gap-2">
-                                    <span className="text-[12px] font-semibold text-slate-800 dark:text-slate-100">{notif.recipient_name || "A business"}</span>
-                                    <span className="shrink-0 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:bg-amber-900/30 dark:text-amber-400">Clarification</span>
-                                  </div>
-                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                    Clarification requested{notif.request_title ? ` on “${notif.request_title}”` : ""}
-                                  </span>
-                                  {notif.clarification_note ? (
-                                    <span className="line-clamp-2 text-[10px] text-slate-400">{notif.clarification_note}</span>
-                                  ) : null}
-                                </>
-                              ) : (
+                              ) : notif._notifType === "rfq" ? (
                                 <>
                                   <div className="flex w-full items-center justify-between gap-2">
                                     <span className="text-[12px] font-semibold text-slate-800 dark:text-slate-100">{notif.customer_name}</span>
@@ -1353,9 +1495,18 @@ export default function Layout() {
                                   </div>
                                   <span className="text-[11px] text-slate-500 dark:text-slate-400">{notif.customer_email}</span>
                                   {notif.items?.length > 0 && (
-                                    <span className="text-[10px] text-slate-400">{notif.items.map((i) => i.name).join(", ")}</span>
+                                    <span className="w-full truncate text-[10px] text-slate-400">{notif.items.map((i) => i.name).join(", ")}</span>
                                   )}
-                                  <span className="text-[10px] text-slate-400">{notif.created_at ? new Date(notif.created_at).toLocaleDateString() : ""}</span>
+                                  <span className="text-[10px] text-slate-400">{notif.created_at ? noticeDay(notif.created_at) : ""}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <div className="flex w-full items-center justify-between gap-2">
+                                    <span className="text-[12px] font-semibold text-slate-800 dark:text-slate-100">{notif.proposer_name || notif.company_name || "Business"}</span>
+                                    <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-400">Proposal</span>
+                                  </div>
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">{notif.request_title || notif.title || "General Proposal"}</span>
+                                  <span className="text-[10px] text-slate-400">{notif.submitted_at ? noticeDay(notif.submitted_at) : ""}</span>
                                 </>
                               )}
                             </button>
@@ -1376,24 +1527,22 @@ export default function Layout() {
                   onClick={() => setProfileOpen((v) => !v)}
                   className="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
                 >
-                  {workspaceLogo ? (
+                  {avatarSrc && avatarFailedSrc !== avatarSrc ? (
                     <span className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-white">
                       <img
-                        src={workspaceLogo}
-                        alt={workspaceDisplayName || "Workspace logo"}
-                        className="h-full w-full object-contain"
-                        onError={(e) => { e.currentTarget.style.display = "none"; e.currentTarget.parentElement.innerHTML = `<span class="flex h-8 w-8 items-center justify-center rounded-full bg-brand-600 text-white text-xs font-semibold">${profileInitials}</span>`; }}
+                        src={avatarSrc}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className={`h-full w-full ${workspaceLogo ? "object-contain" : "object-cover"}`}
+                        onError={() => setAvatarFailedSrc(avatarSrc)}
                       />
-                    </span>
-                  ) : userPicture ? (
-                    <span className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-white">
-                      <img src={userPicture} alt={userName || email} className="h-full w-full object-cover" />
                     </span>
                   ) : (
                     <span className="flex h-8 w-8 items-center justify-center rounded-full bg-brand-600 text-white">
                       {profileInitials}
                     </span>
                   )}
+                  <span className="sr-only">{userName || email || "Account"}</span>
                 </button>
                 {profileOpen ? (
                   <div className="absolute right-0 top-12 z-30 w-56 rounded-2xl border border-slate-200 bg-white p-2 text-xs shadow-xl dark:border-slate-800 dark:bg-slate-900">
@@ -1473,8 +1622,10 @@ export default function Layout() {
             </div>
           </header>
 
-          <div className="ea-scroll flex-1 overflow-auto" data-tour="content-area">
-            <div className="mx-auto w-full max-w-7xl p-4 pb-8 md:p-6 md:pb-10">
+          <div className="ea-scroll min-h-0 flex-1 overflow-auto overscroll-contain" data-tour="content-area">
+            {/* Bottom padding keeps the last row of content clear of the floating chat button. */}
+            <div className="mx-auto w-full max-w-7xl p-4 pb-24 md:p-6 md:pb-24">
+              {subscription?.access_source === "14-day trial" && !trialExpired && <TrialNotice accountKey={email} endsAt={creditInfo?.trial_ends_at} exhausted={creditBalance === 0} onUpgrade={() => navigate('/pricing')} />}
               {isCurrentRouteLocked ? (
                 <div className="flex flex-col items-center justify-center py-24 text-center">
                   <div className={
@@ -1491,10 +1642,9 @@ export default function Layout() {
                   </div>
                   {isCurrentRoutePlanLocked ? (
                     <>
-                      <h2 className="mt-4 text-lg font-semibold text-slate-900 dark:text-slate-100">Upgrade to unlock this module</h2>
+                      <h2 className="mt-4 text-lg font-semibold text-slate-900 dark:text-slate-100">{trialExpired ? "Your 14 day trial has ended" : "Upgrade to unlock this module"}</h2>
                       <p className="mt-2 max-w-sm text-sm text-slate-500 dark:text-slate-400">
-                        This feature isn't included in your current plan (<strong>{planLabel(subscription?.plan_key, subscription?.status)}</strong>).
-                        Upgrade to access it.
+                        {trialExpired ? "Upgrade to continue using EnterprateAI. Your records are kept." : <>This feature isn't included in your current plan (<strong>{accessLabel(subscription)}</strong>). Upgrade to access it.</>}
                       </p>
                       <div className="mt-6 flex gap-3">
                         <button
@@ -1529,12 +1679,19 @@ export default function Layout() {
                     </>
                   )}
                 </div>
+              ) : workspaceChecked ? (
+                <><BackToChat /><Outlet /><TipsPrompt /></>
               ) : (
-                <Outlet />
+                <ContentSkeleton />
               )}
             </div>
           </div>
+          {/* The chat bubble is not shown where the Agent box already is the chat (the dashboard and
+              the Agent Centre). It is the same Agent either way.
           <BusinessAssistant />
+          */}
+          {/* The floating button opens the Agent Centre, the one general chat (the owner, 27 Oct) */}
+          <AgentLauncher />
         </main>
       </div>
       {inviteOpen && <InviteModal onClose={() => setInviteOpen(false)} />}
@@ -1548,10 +1705,8 @@ export default function Layout() {
           onClose={() => setWorkspaceGateOpen(false)}
         />
       )}
-      {onboardingOpen && !workspaceId && !demoTour?.active && (
-        <OnboardingModal onDismiss={() => setOnboardingOpen(false)} userId={email} />
-      )}
       <ToastContainer toasts={notifToasts} onClose={(id) => setNotifToasts((t) => t.filter((x) => x.id !== id))} />
     </div>
   );
 }
+

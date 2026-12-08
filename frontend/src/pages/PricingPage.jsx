@@ -1,5 +1,5 @@
 ﻿import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { PLANS, BILLING, formatPrice, planLabel, normalisePlanKey } from "../lib/plans";
 import { apiRequest } from "../api/client";
 import { useAuthStore } from "../store/auth";
@@ -567,10 +567,12 @@ function fmtPeriodDate(iso) {
 
 export default function PricingPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const token = useAuthStore((s) => s.token);
   const subscription = useAuthStore((s) => s.subscription);
-  const [billing, setBilling] = useState(BILLING.monthly);
-  const [activeModal, setActiveModal] = useState(null);
+  const [billing, setBilling] = useState(() => searchParams.get("billing") === BILLING.annual ? BILLING.annual : BILLING.monthly);
+  const [selectedPlan, setSelectedPlan] = useState(null);
+  const requestedPlan = PLANS.find((plan) => plan.monthlyPrice > 0 && plan.key === searchParams.get("plan"));
 
   // Deep link from the marketplace "Get featured" button.
   useEffect(() => {
@@ -580,6 +582,16 @@ export default function PricingPage() {
   }, []);
 
   const currentPlanKey = normalisePlanKey(subscription?.plan_key ?? "explorer");
+  const activeModal = token ? selectedPlan || (requestedPlan?.key !== currentPlanKey ? requestedPlan : null) : null;
+
+  function closePlan() {
+    setSelectedPlan(null);
+    if (searchParams.has("plan")) {
+      const params = new URLSearchParams(searchParams);
+      params.delete("plan");
+      setSearchParams(params, { replace: true });
+    }
+  }
 
   function handleAction(plan) {
     if (plan.monthlyPrice === 0) {
@@ -587,10 +599,11 @@ export default function PricingPage() {
       return;
     }
     if (!token) {
-      navigate(`/login?return=/pricing&plan=${plan.key}&billing=${billing}`);
+      const next = `/pricing?plan=${plan.key}&billing=${billing}`;
+      navigate(`/login?next=${encodeURIComponent(next)}`);
       return;
     }
-    setActiveModal(plan);
+    setSelectedPlan(plan);
   }
 
   return (
@@ -617,7 +630,7 @@ export default function PricingPage() {
             )}
             <button
               type="button"
-              onClick={() => navigate(token ? "/dashboard" : "/login")}
+              onClick={() => !token && requestedPlan ? handleAction(requestedPlan) : navigate(token ? "/dashboard" : "/login")}
               className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-700"
             >
               {token ? "Dashboard" : "Sign in"}
@@ -635,6 +648,12 @@ export default function PricingPage() {
             From getting started to making smarter decisions and supporting more businesses.
           </p>
           <BillingToggle billing={billing} onChange={setBilling} />
+          {!token && requestedPlan && (
+            <button type="button" onClick={() => handleAction(requestedPlan)}
+              className="mx-auto mt-4 block rounded-xl bg-brand-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-700">
+              Continue with {requestedPlan.label}
+            </button>
+          )}
         </div>
 
 
@@ -785,7 +804,7 @@ export default function PricingPage() {
         <PaymentModal
           plan={activeModal}
           billing={billing}
-          onClose={() => setActiveModal(null)}
+          onClose={closePlan}
         />
       )}
     </div>

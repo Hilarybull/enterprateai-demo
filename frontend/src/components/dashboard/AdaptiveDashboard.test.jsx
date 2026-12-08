@@ -8,7 +8,7 @@ import AdaptiveInsights, { DashboardContext, LaunchReadiness, ValueTile } from "
 import AgentPanel, { NeedsApprovalLine, NeedsApprovalPanel, PAUSED_TIP } from "../agent/AgentPanel";
 import ToolLibraryPage from "../../pages/ToolLibraryPage";
 import { TOOLS, searchTools, toolAccess } from "../../lib/tools";
-import { buildKpiTrends } from "../../lib/dashboardTrends";
+import { buildKpiTrends, kpiBreakdown } from "../../lib/dashboardTrends";
 import { useAuthStore } from "../../store/auth";
 import { useWorkspaceStore } from "../../store/workspace";
 
@@ -231,6 +231,22 @@ describe("Receivables KPI (D-1)", () => {
   it("counts only the unpaid part of a part-paid invoice", () => {
     expect(value([inv("a", 288, "paid", { payment_type: "partial", payments: [{ id: "p", amount: 100, paid_at: "2026-09-20" }] })])).toBe(188);
   });
+});
+
+it("includes saved ledger sales in the dashboard cards and their breakdowns", () => {
+  const options = {
+    now: Date.parse("2026-12-08T12:00:00Z"),
+    toWs: (amount) => Number(amount || 0),
+    salesLedger: [
+      { id: "paid", total: 23000, cost_of_sales: 250, date: "2026-12-07", paid: true },
+      { id: "unpaid", total: 100, date: "2026-12-07", paid: false },
+    ],
+  };
+  const cards = buildKpiTrends(options);
+  for (const [kind, amount] of Object.entries({ revenue: 23100, cash: 22750, costs: 250, receivables: 100 })) {
+    expect(cards[kind].value).toBe(amount);
+    expect(kpiBreakdown({ ...options, kind }).total).toBe(amount);
+  }
 });
 
 describe("Dashboard context", () => {
