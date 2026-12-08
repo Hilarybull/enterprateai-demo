@@ -20,3 +20,16 @@ it("converts a paid supplier bill once in the workspace currency",()=>{
   render(<FinancialOverviewCards invoices={[{...invoice,currency:"USD"}]} expenses={[{...bill,status:"paid",currency:"USD"}]} fxRates={{USD:0.8}} wsCurrency="GBP" formatMoney={value=>`£${Number(value).toFixed(2)}`}/>);
   expect(screen.getByRole("button",{name:/^Cash /}).textContent).toContain("£560.00");
 });
+it("includes recorded ledger sales in revenue, cash, cost of sales, receivables and this month's run rate",()=>{
+  const today = new Date().toISOString();
+  const salesLedger = [
+    {id:"paid-sale",product_name:"Lunch",customer_name:"Campus Hall",quantity:2,total:500,cost_of_sales:200,paid:true,paid_at:today,currency:"GBP"},
+    {id:"unpaid-sale",product_name:"Lunch",customer_name:"Other customer",quantity:1,total:250,cost_of_sales:100,paid:false,date:today,currency:"GBP"},
+  ];
+  render(<FinancialOverviewCards invoices={[]} expenses={[]} salesLedger={salesLedger} wsCurrency="GBP" formatMoney={value=>`£${Number(value).toFixed(2)}`}/>);
+  expect(screen.getByRole("button",{name:/^Revenue /}).textContent).toContain("£750.00");
+  expect(screen.getByRole("button",{name:/^Cash /}).textContent).toContain("£300.00");
+  expect(screen.getByRole("button",{name:/^Cost of Sales /}).textContent).toContain("£200.00");
+  expect(screen.getByRole("button",{name:/^Receivables /}).textContent).toContain("£250.00");
+  expect(screen.getByRole("button",{name:/^Monthly run rate /}).textContent).toContain("£500.00");
+});

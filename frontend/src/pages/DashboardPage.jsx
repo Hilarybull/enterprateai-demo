@@ -42,6 +42,7 @@ export default function DashboardPage() {
   const [snapshot, setSnapshot] = useState({
     invoices: [],
     expenses: [],
+    salesLedger: [],
     contracts: [],
     quotations: [],
     catalogue: { products: [], customers: [], vendors: [] }
@@ -62,6 +63,7 @@ export default function DashboardPage() {
         setSnapshot({
           invoices: data?.financials?.invoices || [],
           expenses: data?.financials?.expenses || [],
+          salesLedger: data?.financials?.sales_ledger || [],
           contracts: data?.financials?.contracts || [],
           quotations: data?.financials?.quotes || data?.financials?.quotations || [],
           catalogue: data?.catalogue || { products: [], customers: [], vendors: [] }
@@ -96,7 +98,7 @@ export default function DashboardPage() {
   const metrics = useMemo(
     () => buildFinancialIntelligence({
       catalogue: snapshot.catalogue,
-      financials: { invoices: snapshot.invoices, quotes: snapshot.quotations, expenses: snapshot.expenses, contracts: snapshot.contracts },
+      financials: { invoices: snapshot.invoices, quotes: snapshot.quotations, expenses: snapshot.expenses, contracts: snapshot.contracts, sales_ledger: snapshot.salesLedger },
       validation: acceptedValidation,
     }),
     [acceptedValidation, snapshot]
@@ -119,6 +121,11 @@ export default function DashboardPage() {
     };
 
     const paidRevenue = paidInvs.reduce((s, i) => s + actualReceived(i), 0);
+    const ledgerSales = (snapshot.salesLedger || []).filter(s => !s.archived && !["void", "voided", "cancelled", "canceled"].includes(String(s.status || "").toLowerCase()));
+    const ledgerCash = ledgerSales.filter(s => s.paid || String(s.status || "").toLowerCase() === "paid").reduce((s, sale) => s + Number(sale.total || 0), 0);
+    const ledgerRevenue = ledgerSales.reduce((s, sale) => s + Number(sale.total || 0), 0);
+    const ledgerReceivables = ledgerSales.filter(s => !s.paid && String(s.status || "").toLowerCase() !== "paid").reduce((s, sale) => s + Number(sale.total || 0), 0);
+    const ledgerCos = ledgerSales.filter(s => s.paid || String(s.status || "").toLowerCase() === "paid").reduce((s, sale) => s + Number(sale.cost_of_sales || 0), 0);
     const paidCoS = paidInvs.reduce((s, i) => {
       const total = Number(i.total_amount || i.subtotal_amount || 0);
       const received = actualReceived(i);
@@ -128,18 +135,18 @@ export default function DashboardPage() {
     }, 0);
     const paidExpTotal = paidExps.reduce((s, e) => s + Number(e.price || e.total_amount || 0), 0);
     // Cash = actual received (respects partial amounts) minus paid expenses
-    const cashBalance = paidRevenue - paidExpTotal - paidCoS;
+    const cashBalance = paidRevenue + ledgerCash - paidExpTotal - paidCoS - ledgerCos;
     // Remaining balance on partially-paid invoices goes to receivables
     const partialRemaining = paidInvs
       .filter(i => actualReceived(i) < Number(i.total_amount || 0))
       .reduce((s, i) => s + Math.max(0, Number(i.total_amount || 0) - actualReceived(i)), 0);
     const deliveredTotal = deliveredInvs.reduce((s, i) => s + Number(i.total_amount || i.subtotal_amount || 0), 0);
     // Receivables = delivered (fully unpaid) + remaining on partial payments
-    const receivables = deliveredTotal + partialRemaining;
+    const receivables = deliveredTotal + partialRemaining + ledgerReceivables;
     // Revenue = full accrual: full invoice amounts for paid + delivered
     const paidFullTotal = paidInvs.reduce((s, i) => s + Number(i.total_amount || i.subtotal_amount || 0), 0);
-    const totalRevenue = paidFullTotal + deliveredTotal;
-    const totalCosts = allExps.reduce((s, e) => s + Number(e.price || e.total_amount || 0), 0) + paidCoS;
+    const totalRevenue = paidFullTotal + deliveredTotal + ledgerRevenue;
+    const totalCosts = allExps.reduce((s, e) => s + Number(e.price || e.total_amount || 0), 0) + paidCoS + ledgerCos;
 
     return { totalRevenue, cashBalance, receivables, totalCosts };
   }, [snapshot]);

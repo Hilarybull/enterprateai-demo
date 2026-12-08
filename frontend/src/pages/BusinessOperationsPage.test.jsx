@@ -76,6 +76,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("Business Operations renders with records in every status", () => {
+  it("updates Overview financial cards from saved sales ledger entries", async () => {
+    const ws = structuredClone(workspace);
+    ws.data.financials.sales_ledger = [
+      { id: "sale-paid", product_name: "Lunch", customer_name: "Campus Hall", quantity: 2, total: 50, cost_of_sales: 10, paid: true, paid_at: day(0), date: day(0), currency: "GBP" },
+      { id: "sale-unpaid", product_name: "Lunch", customer_name: "Another customer", quantity: 1, total: 25, paid: false, date: day(0), currency: "GBP" },
+    ];
+    served = ws;
+    useWorkspaceStore.setState({ wsDoc: ws });
+    await act(async () => { mount(); });
+    expect(screen.getByRole("button", { name: /^Revenue / }).textContent).toContain("£691.00");
+    expect(screen.getByRole("button", { name: /^Receivables / }).textContent).toContain("£213.00");
+    expect(screen.getByRole("button", { name: /^Receivables / }).textContent).toContain("1 ledger sales unpaid");
+  });
+
   it("shows every main tab without crashing", async () => {
     await act(async () => { mount(); });
     for (const tab of ["Overview", "Sales", "Procurement", "Contracts", "Transactions", "Reports"]) {

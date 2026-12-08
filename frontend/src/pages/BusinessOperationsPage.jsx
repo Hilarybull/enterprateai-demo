@@ -1947,7 +1947,7 @@ export default function BusinessOperationsPage() {
   // The rates into the workspace currency, from the one conversion service every page uses (lib/fx): { GBP: 1775.2 },
   // with the provider's date for each, said with the amount.
   const fxIso = fxIsoOf(wsCurrency);
-  const { rates: fxRates, dates: fxDates } = useFxRates(foreignOf([...invoices, ...quotes, ...expenses, ...contracts], fxIso), docCurrency ? fxIso : "");
+  const { rates: fxRates, dates: fxDates } = useFxRates(foreignOf([...invoices, ...quotes, ...expenses, ...contracts, ...salesLedger], fxIso), docCurrency ? fxIso : "");
   const [reportRange, setReportRange] = useState("6m");
   // The currencies the documents are in besides the workspace's (each document keeps its own): converted into the
   // workspace currency for totals at today's rate, or, with no rate yet, left out and named (the owner's QA, 16 Oct).
@@ -1995,13 +1995,15 @@ export default function BusinessOperationsPage() {
       const label = d.toLocaleDateString("en-GB", { month: "short", ...(monthCount === 12 ? { year: "2-digit" } : {}) });
       const rev = invoices
         .filter(inv => { const dd = new Date(invDate(inv) || 0); return dd.getFullYear() === y && dd.getMonth() === mo && ["paid","delivered"].includes((inv.status||"").toLowerCase()); })
-        .reduce((s, inv) => s + toWsAmt(rawAmt(inv), inv.currency, inv), 0);
+        .reduce((s, inv) => s + toWsAmt(rawAmt(inv), inv.currency, inv), 0)
+        + salesLedger.filter(sale => { const dd = new Date(sale.date || sale.recorded_at || 0); return dd.getFullYear() === y && dd.getMonth() === mo; })
+          .reduce((s, sale) => s + toWsAmt(sale.total, sale.currency, sale), 0);
       const cost = expenses
         .filter(e => { const dd = new Date(expDate(e) || 0); return dd.getFullYear() === y && dd.getMonth() === mo; })
         .reduce((s, e) => s + toWsAmt(rawAmt(e), e.currency, e), 0);
       return { label, rev, cost };
     });
-  }, [invoices, expenses, fxRates, wsCurrency, reportRange]);
+  }, [invoices, expenses, salesLedger, fxRates, wsCurrency, reportRange]);
 
   const procCycleDays = useMemo(() => {
     const now = Date.now();
@@ -2157,10 +2159,16 @@ export default function BusinessOperationsPage() {
     const paidInvoices = invoices.filter(i => st(i.status) === "paid" && inRange(invAnchor(i)));
     const deliveredInvoices = invoices.filter(i => st(i.status) === "delivered" && inRange(invAnchor(i)));
     const cashIn = paidInvoices.reduce((s, i) => s + toWs(receivedAmt(i), i.currency, i), 0);
+    const rangeSales = salesLedger.filter(sale => inRange(sale.date || sale.recorded_at));
+    const ledgerRevenue = rangeSales.reduce((s, sale) => s + toWs(sale.total, sale.currency, sale), 0);
+    const ledgerCashIn = rangeSales.filter(sale => sale.paid || st(sale.status) === "paid")
+      .reduce((s, sale) => s + toWs(sale.total, sale.currency, sale), 0);
     // Everything still owed on issued invoices (unpaid and part-paid), whatever their date.
-    const receivables = invoices.reduce((s, i) => s + toWs(invoiceOutstanding(i), i.currency, i), 0);
+    const ledgerReceivables = salesLedger.filter(sale => !sale.paid && st(sale.status) !== "paid")
+      .reduce((s, sale) => s + toWs(sale.total, sale.currency, sale), 0);
+    const receivables = invoices.reduce((s, i) => s + toWs(invoiceOutstanding(i), i.currency, i), 0) + ledgerReceivables;
     const overdueInvoices = invoices.filter(isOverdue).length;
-    const totalRevenue = [...paidInvoices, ...deliveredInvoices].reduce((s, i) => s + toWs(rawAmt(i), i.currency, i), 0);
+    const totalRevenue = [...paidInvoices, ...deliveredInvoices].reduce((s, i) => s + toWs(rawAmt(i), i.currency, i), 0) + ledgerRevenue;
 
     // Expenses (filtered by range)
     const paidExpenses = expenses.filter(e => st(e.status) === "paid" && inRange(expAnchor(e)));
@@ -2203,12 +2211,12 @@ export default function BusinessOperationsPage() {
 
     return {
       activeContracts, awaitingApproval, contractsOut, quoteDrafts, expiringSoon, totalContractValue,
-      cashIn, cashOut, receivables, payables, netCash: cashIn - cashOut, totalRevenue,
+      cashIn: cashIn + ledgerCashIn, cashOut, receivables, payables, netCash: cashIn + ledgerCashIn - cashOut, totalRevenue,
       proposalsSubmitted, quotationsSent, quotationsViewed, awaitingResponse, potentialValue,
       activeRfqs, rfqProposalsReceived, awaitingEvaluation, upcomingDeadlines,
       wonQuotes, winRate, overdueInvoices,
     };
-  }, [invoices, expenses, contracts, quotes, rfqRequests, fxRates, wsCurrency, reportRange]);
+  }, [invoices, expenses, salesLedger, contracts, quotes, rfqRequests, fxRates, wsCurrency, reportRange]);
 
   function _wsIso() {
     const c = String(wsCurrency || "GBP");
@@ -2306,6 +2314,7 @@ export default function BusinessOperationsPage() {
     const sale = { id: newRecordId(), product_id: product.id, product_name: product.name,
       customer_name: saleForm.customer_name.trim() || "Walk-in customer", quantity, unit_price: unitPrice,
       total: Math.round(quantity * unitPrice * 100) / 100, paid: Boolean(saleForm.paid),
+      cost_of_sales: Math.round(quantity * Number(product.cost_of_sales || product.unit_cost || 0) * 100) / 100,
       reference: saleForm.reference.trim(), payment_method: saleForm.payment_method,
       date: saleForm.date || todayLocal(), paid_at: saleForm.paid ? new Date().toISOString() : null,
       currency: wsCurrency, recorded_at: new Date().toISOString() };
@@ -2340,6 +2349,7 @@ export default function BusinessOperationsPage() {
       savingRef.current += 1;
       await apiRequest(`/validation/${workspaceId}`, "PATCH", { data: { financials: { sales_ledger: next } } });
       wakeAgent(workspaceId);
+      refreshWorkspace();
     } catch (error) {
       setSalesLedger(salesLedger);
       alertDialog(agentErrorMessage(error, "The payment status could not be updated."));
@@ -2952,7 +2962,7 @@ export default function BusinessOperationsPage() {
         {/* ===== OVERVIEW ===== */}
         {activeTab === "Overview" && guarded("Overview", () => (
           <>
-            <FinancialOverviewCards invoices={invoices} expenses={expenses} fxRates={fxRates} wsCurrency={wsCurrency} formatMoney={formatMoney} />
+            <FinancialOverviewCards invoices={invoices} expenses={expenses} salesLedger={salesLedger} fxRates={fxRates} wsCurrency={wsCurrency} formatMoney={formatMoney} />
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               <KpiCard icon={IDoc} label="Active Requests" value={m.activeRfqs} numColor="text-blue-600" iconBg="bg-blue-50" iconColor="text-blue-600" />
