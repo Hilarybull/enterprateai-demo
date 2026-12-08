@@ -297,13 +297,26 @@ it("shows the saved follow-up while its recovered reply is still pending", async
   sessionStorage.setItem("ea:agent:pending-reply:ws-2:ada@example.test", JSON.stringify({ job_id: "pending-edit" }));
   const normalFetch = globalThis.fetch;
   let complete = false;
-  globalThis.fetch = vi.fn(async (url, init = {}) => /\/agent\/replies\/pending-edit$/.test(String(url))
-    ? new Response(JSON.stringify({ state: complete ? "complete" : "pending", job_id: "pending-edit",
+  globalThis.fetch = vi.fn(async (url, init = {}) => {
+    const path = String(url);
+    if ((!init.method || init.method === "GET") && path.endsWith("/agent/chats")) {
+      return new Response(JSON.stringify({ items: [{ id: "another-chat", at: "2099-01-01T00:00:00Z" }] }), { status: 200 });
+    }
+    if ((!init.method || init.method === "GET") && path.endsWith("/agent/chats/another-chat")) {
+      return new Response(JSON.stringify({ id: "another-chat", messages: [{ role: "user", content: "Show my stock levels" }] }), { status: 200 });
+    }
+    if ((!init.method || init.method === "GET") && path.endsWith("/agent/chats/original-chat")) {
+      return new Response(JSON.stringify({ id: "original-chat", messages: [{ role: "user", content: "Quote for 40 meals" }] }), { status: 200 });
+    }
+    if (path.endsWith("/agent/replies/pending-edit")) return new Response(JSON.stringify({ state: complete ? "complete" : "pending", job_id: "pending-edit",
       user_message: "Make that 60 meals instead, with no VAT", chat_id: "original-chat",
-      ...(complete ? { result: { kind: "answer", message: "Your quotation now totals £1,500." } } : {}) }), { status: 200 })
-    : normalFetch(url, init));
+      ...(complete ? { result: { kind: "answer", message: "Your quotation now totals £1,500." } } : {}) }), { status: 200 });
+    return normalFetch(url, init);
+  });
   await open();
   expect(await screen.findByText("Make that 60 meals instead, with no VAT")).toBeTruthy();
+  expect(screen.getByText("Quote for 40 meals")).toBeTruthy();
+  expect(screen.queryByText("Show my stock levels")).toBeNull();
   expect(screen.getByRole("progressbar")).toBeTruthy();
   expect(screen.queryByText("Your quotation now totals £1,500.")).toBeNull();
   complete = true;

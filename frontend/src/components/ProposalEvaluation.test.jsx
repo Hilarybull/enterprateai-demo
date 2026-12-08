@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 
 const { apiRequest } = vi.hoisted(() => ({ apiRequest: vi.fn() }));
 vi.mock("../api/client", () => ({ apiRequest: (...args) => apiRequest(...args) }));
@@ -30,7 +30,8 @@ describe("proposal evaluation on new submissions", () => {
     render(<ProposalEvaluation request={{ id: "request", title: "Office support" }} workspaceId="buyer" onClose={() => {}} />);
     await waitFor(() => expect(apiRequest.mock.calls.filter(([path, method]) => method === "POST" && path.includes("/assist/")).length).toBe(2));
     expect(await screen.findByText(/Provisional strongest match:/)).toBeTruthy();
-    expect(screen.getByText(/Provisional evidence score 86.67\/100/)).toBeTruthy();
-    expect(screen.getByText(/2\/2 criteria supported/)).toBeTruthy();
+    const leaderScore = screen.getByText(/Provisional evidence score 86.67\/100/);
+    expect(within(leaderScore.closest("li")).getByText(/2\/2 criteria supported/)).toBeTruthy();
+    expect(screen.getAllByText(/2\/2 criteria supported/)).toHaveLength(2);
   });
 });

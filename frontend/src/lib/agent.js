@@ -102,13 +102,21 @@ export async function stopAgentReply(businessId) {
   forgetReply(businessId, job, replyKey(businessId));
   return result;
 }
-export function resumeAgentReply(businessId, job = pendingAgentReply(businessId), { withContext = false } = {}) {
+export function resumeAgentReply(businessId, job = pendingAgentReply(businessId), { withContext = false, onPending } = {}) {
   if (!job?.job_id && !job?.request_id) return Promise.reject(new Error("No pending reply was found."));
   const key = `${conversationGeneration}:${conversationKey(businessId)}:${job.job_id || job.request_id}`;
   const storageKey = replyKey(businessId);
   const checkOwner = replyOwner(businessId);
   const consume = promise => withContext ? promise : promise.then(snapshot => snapshot.result);
-  if (replyPolls.has(key)) return consume(replyPolls.get(key));
+  const observe = (entry) => {
+    if (onPending) {
+      entry.listeners.add(onPending);
+      if (entry.pending) onPending(entry.pending);
+    }
+    return consume(entry.promise).finally(() => entry.listeners.delete(onPending));
+  };
+  if (replyPolls.has(key)) return observe(replyPolls.get(key));
+  const entry = { pending: null, listeners: new Set(), promise: null };
   const poll = async () => {
     let errors = 0;
     let unavailableSince = null;
@@ -145,9 +153,12 @@ export function resumeAgentReply(businessId, job = pendingAgentReply(businessId)
         job = { ...job, job_id: result.job_id };
         rememberReply(businessId, { job_id: job.job_id, request_id: job.request_id }, storageKey);
       }
-      if (result?.state === "pending" && result.progress && typeof window !== "undefined") {
-        // the coordinator's progress through the tasks of this message (agent audit 04), shown under "Working on it…"
-        window.dispatchEvent(new CustomEvent("ea:agent:progress", { detail: { businessId, progress: result.progress } }));
+      if (result.state === "pending") {
+        entry.pending = result;
+        for (const listener of entry.listeners) listener(result);
+        if (result.progress && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("ea:agent:progress", { detail: { businessId, progress: result.progress } }));
+        }
       }
       if (result?.state === "complete") { forgetReply(businessId, job, storageKey); return result; }
       if (result?.state === "failed") {
@@ -162,9 +173,9 @@ export function resumeAgentReply(businessId, job = pendingAgentReply(businessId)
       await new Promise(resolve => setTimeout(resolve, errors ? Math.min(10000, errors * 2000) : 1500));
     }
   };
-  const promise = poll().finally(() => replyPolls.delete(key));
-  replyPolls.set(key, promise);
-  return consume(promise);
+  entry.promise = poll().finally(() => replyPolls.delete(key));
+  replyPolls.set(key, entry);
+  return observe(entry);
 }
 
 export function submitAgentRequest({ businessId, text, capability, params, sourceChannel = "text", sourceReference, recommendationId, background = false, confirmed = false, page = null, caseId = null, chatId = null, history: priorHistory = null }) {

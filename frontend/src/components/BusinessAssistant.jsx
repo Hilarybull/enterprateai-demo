@@ -179,7 +179,9 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     noteCameFrom(chatId, to); navigate(to);
   };
   useEffect(() => { try { localStorage.removeItem("ea_panel_open"); } catch { /* nothing kept */ } }, []);
-  const [loading, setLoading] = useState(false);
+  const [requestLoading, setLoading] = useState(false);
+  const [approvalSaves, setApprovalSaves] = useState(0);
+  const loading = requestLoading || approvalSaves > 0;
   const replyEpoch = useRef(0);
   const [stopping, setStopping] = useState(false);
   async function stopReply() {
@@ -208,10 +210,37 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   }, [chatId, navigate]);
   const openedAt = useRef(new Date().toISOString());      // when the opening was said
   const bizId = useWorkspaceStore((st) => st.workspaceId);
+  const thread = useRef(null);
+  thread.current = { bizId, chatId, messages };
+  const chatSaveTimer = useRef(null);
   const act = useMemo(() => chatActions(bizId), [bizId]);
   const [editing, setEditing] = useState(null);      // the draft the next message changes ("Edit", typed in the chat)
   const inputRef = useRef(null);
   const push = (...said) => setMessages((prev) => [...prev, ...said]);
+  async function recordApproval(message, result) {
+    if (result?.run?.pending_question) {
+      void flow.follow(result.run);
+      loadWaiting();
+      return;
+    }
+    const confirmation = { role: "assistant", at: new Date().toISOString(), content: message };
+    const inSameChat = () => thread.current.chatId === chatId && thread.current.bizId === bizId;
+    const current = inSameChat() ? thread.current : { bizId, chatId, messages };
+    if (inSameChat()) clearTimeout(chatSaveTimer.current);
+    setApprovalSaves((count) => count + 1);
+    try {
+      if (current.bizId && !isModuleThread(current.chatId)) {
+        await saveChat(current.bizId, current.chatId, [...current.messages.slice(1).filter((item) => item.content), confirmation]);
+      }
+    } catch {
+      confirmation.content += " The confirmation couldn't be saved to chat history yet.";
+    } finally {
+      if (!gone.current) {
+        setApprovalSaves((count) => count - 1);
+        if (inSameChat()) { push(confirmation); loadWaiting(); }
+      }
+    }
+  }
   const mine = (content) => ({ role: "user", content, at: new Date().toISOString() });
   const startEdit = (item) => {
     setEditing(item);
@@ -278,6 +307,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     const said = messages.slice(1).filter((m) => m.content);
     if (!bizId || isModuleThread(chatId) || !said.some((m) => m.role === "user")) return undefined;
     const t = setTimeout(() => { saveChat(bizId, chatId, said).catch(() => {}); }, 500);
+    chatSaveTimer.current = t;
     return () => clearTimeout(t);
   }, [messages, chatId, bizId]);
   // The latest message in view whenever the panel opens or the conversation moves on
@@ -573,7 +603,12 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     }
     setLoading(true);
     try {
-      deliver(await submitAgentRequest({ businessId: c.businessId, capability: c.single.capability, params: c.single.params || {}, sourceChannel: "ui_action", background: true, confirmed: true }), c.businessId);
+      const result = await submitAgentRequest({
+        businessId: c.businessId, capability: c.single.capability, params: c.single.params || {},
+        text: c.single.text, sourceChannel: c.single.text ? "text" : "ui_action",
+        chatId: c.chatId, background: true, confirmed: true, history: c.history,
+      });
+      await deliver(result, c.businessId, c.single.text, c.chatId);
     } catch (error) {
       setMessages((prev) => [...prev, { role: "assistant", content: agentErrorMessage(error, "I couldn't start that just now. Nothing was charged; please try again.") }]);
     } finally {
@@ -623,7 +658,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   }
 
   /** One reply from the Agent, put where it belongs: a message, a question in a dialog, or a task to watch. */
-  async function deliver(routed, businessId) {
+  async function deliver(routed, businessId, requestText = null, requestChatId = chatId) {
     const parts = routed.kind === "multi" ? routed.results || [] : [routed];
     const single = parts.length === 1 ? parts[0] : null;
     // Specialist replies, including legacy handover responses, belong to this thread.
@@ -638,7 +673,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         try {
           const result = await submitAgentRequest({ businessId, page, text: single.said || single.message || "Help me with this check",
             sourceChannel: "text", history: messages.slice(-18).filter(message => message.content) });
-          if (result.kind !== "check") return await deliver(result, businessId);
+          if (result.kind !== "check") return await deliver(result, businessId, requestText, requestChatId);
         } catch (error) {
           push({ role: "assistant", at: new Date().toISOString(), content: agentErrorMessage(error, "I couldn’t complete that check just now. Please try again.") });
           return undefined;
@@ -660,8 +695,8 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     }
     // Its price said, then Start or Not now, here in the chat (the owner, 28 Oct: "go ahead" asked the question again)
     if (single?.kind === "needs_confirmation" && single.price) {
-      confirming.current = { single, businessId };
-      setMessages((prev) => [...prev, { role: "assistant", at: new Date().toISOString(), content: single.message, confirm: { capability: single.capability, params: single.params || {} },
+      const confirm = { capability: single.capability, params: single.params || {}, ...(requestText ? { text: requestText } : {}) };
+      setMessages((prev) => [...prev, { role: "assistant", at: new Date().toISOString(), content: single.message, confirm,
         prompts: [{ label: "Start", prompt: "Start" }, { label: "Not now", prompt: "Not now" }] }]);      // the price is in the sentence above
       return undefined;
     }
@@ -688,19 +723,46 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     const stillHere = () => !gone.current && useWorkspaceStore.getState().workspaceId === businessId && useAuthStore.getState().email === owner;
     const restoreRequest = (previous, text) => !text || [...previous].reverse().find(m => m.role === "user")?.content === text
       ? previous : [...previous, { role: "user", content: text }];
+    let recoveredChat;
+    const showRequest = async (snapshot) => {
+      if (!stillHere()) return;
+      if (snapshot.chat_id && snapshot.chat_id !== chatId) {
+        recoveredChat ??= getChat(businessId, snapshot.chat_id).then((saved) => {
+          if (!stillHere()) return;
+          const history = saved?.messages || [];
+          setChatId(snapshot.chat_id);
+          setRestored(history.length);
+          setMessages([{ role: "assistant", content: intro }, ...history]);
+        }, (error) => {
+          if (!stillHere()) return;
+          // A job can acquire a chat ID before its first message has been saved.
+          if (error.status !== 404) throw error;
+          setChatId(snapshot.chat_id);
+          setRestored(false);
+          setMessages([{ role: "assistant", content: intro }]);
+        });
+        await recoveredChat;
+      }
+      if (!stillHere()) return;
+      setMessages(previous => restoreRequest(previous, snapshot.user_message));
+    };
     setLoading(true);
     try {
       const pending = savedJob || pendingAgentReply(businessId);
-      const snapshot = await resumeAgentReply(businessId, pending, { withContext: true });
+      const snapshot = await resumeAgentReply(businessId, pending, {
+        withContext: true,
+        onPending: (status) => { void showRequest(status).catch(() => {}); },
+      });
       if (!stillHere()) return;
-      if (snapshot.chat_id) setChatId(snapshot.chat_id);
-      setMessages(previous => restoreRequest(previous, snapshot.user_message));
-      await deliver(snapshot.result, businessId);
+      await showRequest(snapshot);
+      if (!stillHere()) return;
+      await deliver(snapshot.result, businessId, snapshot.user_message, snapshot.chat_id || chatId);
     }
     catch (error) {
       if (!stillHere() || error.code === "AGENT_REPLY_CONTEXT_CHANGED") return;
-      if (error.chatId) setChatId(error.chatId);
-      setMessages(previous => [...restoreRequest(previous, error.userMessage), { role: "assistant", content: error.message,
+      try { await showRequest({ chat_id: error.chatId, user_message: error.userMessage }); } catch { /* keep the current chat intact */ }
+      if (!stillHere()) return;
+      setMessages(previous => [...previous, { role: "assistant", content: error.message,
         recoverReply: error.code === "AGENT_REPLY_PENDING" || Boolean(error.replyJob), replyJob:error.replyJob, retryText: error.code === "AGENT_REPLY_FAILED" ? error.userMessage : null }]);
     }
     finally { if (stillHere()) setLoading(false); }
@@ -709,7 +771,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     const pending = bizId && pendingAgentReply(bizId);
     const pendingId = pending?.job_id || pending?.request_id;
     if (!pendingId || sent.current || resumedReply.current === pendingId || new URLSearchParams(window.location.search).has("chat")) return;
-    if (restoredFor !== bizId) { setLoading(true); return; }
+    if (restoredFor !== bizId) return;
     resumedReply.current = pendingId;
     void pickUpReply(bizId);
   }, [bizId, restoredFor]); // Resume the saved job, never submit the funding request again.
@@ -920,7 +982,13 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     }
     // Start or Not now on a price said before a reload: kept on its message (the owner, 1 Nov: "no response")
     if (!confirming.current && !NEW_REQUEST.test(question) && messages[messages.length - 1]?.confirm) {
-      confirming.current = { single: messages[messages.length - 1].confirm, businessId: useWorkspaceStore.getState().workspaceId };
+      const confirm = messages[messages.length - 1].confirm;
+      const requestAt = messages.findLastIndex((message) => message.role === "user");
+      confirming.current = {
+        single: { ...confirm, text: confirm.text || messages[requestAt]?.content },
+        businessId: useWorkspaceStore.getState().workspaceId, chatId,
+        history: requestAt < 0 ? [] : messages.slice(1, requestAt),
+      };
     }
     if (confirming.current) {      // Start or Not now, for the price just said
       setInput("");
@@ -980,7 +1048,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         if (late.length && !isModuleThread(chatId)) saveChat(agentBusinessId, chatId, [...trimmedMessages.slice(1).filter((m) => m.content), ...late]).catch(() => {});
         return;
       }
-      await deliver(routed, agentBusinessId);
+      await deliver(routed, agentBusinessId, question, chatId);
       window.dispatchEvent(new CustomEvent("ea:credits:refresh"));      // tasks and written answers use credits
       requestAnimationFrame(() => {
         listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight, behavior: "smooth" });
@@ -1074,7 +1142,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     if (c.type === "score_change") return <div key={key} data-readiness-card="score-change" className="w-fit rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">Readiness score: {c.before}/100 → {c.after}/100</div>;
     if (c.type === "risk" && risk) return <RiskCard key={key} risk={risk} onScenario={runScenario} onSegments={() => push(mine("Find new customer segments"), { role: "assistant", at: new Date().toISOString(), content: "I can research new customer segments for you.", cards: [{ type: "segments" }] })} />;
     if (c.type === "scenario") return <ScenarioCard key={key} card={c} />;
-    if (c.type === "preview") return <PreviewCard key={key} businessId={bizId} item={c.item} preview={c.preview} go={go} onEdit={startEdit} onDone={(m,result) => { if(result?.run?.pending_question)void flow.follow(result.run); else push({role:"assistant",at:new Date().toISOString(),content:m}); loadWaiting(); }}
+    if (c.type === "preview") return <PreviewCard key={key} businessId={bizId} item={c.item} preview={c.preview} go={go} onEdit={startEdit} onDone={recordApproval}
       onConvert={(name) => send(`Convert the accepted quotation ${name || ""} to an invoice`.replace(/\s+/g, " ").trim())} />;
     if (c.type === "segments") return <SegmentsCard key={key} businessId={bizId} onDone={(m) => push({ role: "assistant", at: new Date().toISOString(), content: m })} onChanges={() => { setInput("For the customer segments, please change "); }} />;
     if (c.type === "work" && work.length) return <WorkCard key={key} work={work} go={go} />;
