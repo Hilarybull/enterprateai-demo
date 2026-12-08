@@ -697,19 +697,22 @@ async def _note_pending_link(tc: ToolContext, quote_id: str, value: dict | None)
     await tc.mutate(_apply)
 
 
-async def _mirror_rfq_answer(tc: ToolContext, quote_id: str, answered: dict) -> None:
+async def _mirror_rfq_answer(tc: ToolContext, quote_id: str, answered: dict) -> bool:
     """The buyer's own list of requests they sent shows that this one now has a quotation.
     The same record a reply by hand updates; a failure here never undoes the send."""
-    def _apply(d: dict) -> None:
+    def _apply(d: dict) -> bool:
         for r in (d.get("financials") or {}).get("sent_rfqs") or []:
             if isinstance(r, dict) and r.get("id") == answered["id"]:
                 r.update({"status": "approved", "quote_id": quote_id, "quote_ref": answered["reference"],
                           "quote_total": answered["total"], "approved_at": answered["at"]})
+                return True
+        return False
 
     try:
-        await tc.rt.business.mutate(answered["buyer_business"], _apply)
+        return await tc.rt.business.mutate(answered["buyer_business"], _apply)
     except Exception:      # noqa: BLE001
         logger.warning("could not update the buyer's record of request %s", answered["id"], exc_info=True)
+        return False
 
 
 async def send_quotation(tc: ToolContext, p: dict) -> dict:
@@ -771,7 +774,16 @@ async def send_quotation(tc: ToolContext, p: dict) -> dict:
 
     answered = await tc.mutate(_apply)
     if answered and answered.get("buyer_business"):
-        await _mirror_rfq_answer(tc, p["quote_id"], answered)
+        if await _mirror_rfq_answer(tc, p["quote_id"], answered):
+            from app.shared.email.workspace import notify_rfq_response_owner
+            try:
+                buyer_owner = await tc.rt.business.owner_id(answered["buyer_business"])
+                await notify_rfq_response_owner(
+                    owner_id=buyer_owner, requester_email=p["to_email"], supplier_name=p["company"],
+                    reference=p["reference"], rfq_id=answered["id"],
+                )
+            except Exception:
+                logger.warning("could not look up the buyer's owner for RFQ %s", answered["id"], exc_info=True)
     if link:      # links from earlier versions and earlier sends stop working
         await _revoke_links(tc, quote, keep=link)
     return {"sent_to": p["to_email"], "message_id": res.get("message_id"), "acceptance_link": link, "reference": p["reference"]}

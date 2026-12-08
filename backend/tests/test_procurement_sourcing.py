@@ -76,11 +76,8 @@ def test_rfqs_send_only_after_approval_and_keep_the_draft_id(monkeypatch):
     monkeypatch.setattr(directory_router, "get_service", lambda: SimpleNamespace(search=AsyncMock(return_value={
         "items": [{"slug": "studio", "name": "Studio", "listing_id": "vendor", "contact_email": "vendor@example.test", "opportunities": {"rfqs": True}}],
     })))
-    deliver = AsyncMock()
+    deliver = AsyncMock(return_value={"email_status": "sent", "email_error": None})
     monkeypatch.setattr(marketplace, "submit_rfq", deliver)
-    from app.shared.email import resend
-    notify = AsyncMock(return_value=SimpleNamespace(sent=True, error=None))
-    monkeypatch.setattr(resend, "send_rfq_received_email", notify)
 
     async def scenario():
         await sourcing.save_draft("owner", "buyer", "rfq-id", sourcing.SaveDraft(kind="RFQ", title="Design"))
@@ -92,9 +89,7 @@ def test_rfqs_send_only_after_approval_and_keep_the_draft_id(monkeypatch):
         assert result["email_status"] == "sent"
         assert (await sourcing.send_rfq_draft(user, "buyer", "rfq-id", body)) == result
         deliver.assert_awaited_once()
-        notify.assert_awaited_once()
-        assert notify.call_args.kwargs["to_email"] == "vendor@example.test"
-        assert notify.call_args.kwargs["idempotency_key"] == "rfq:rfq-id:supplier-notice"
+        assert deliver.call_args.kwargs["supplier_contact_email"] == "vendor@example.test"
         assert deliver.call_args.kwargs["sourced_request_id"] == "rfq-id"
         assert row["data"]["financials"]["sent_rfqs"][0]["id"] == "rfq-id"
         assert row["data"]["sourcing_history"]["rfq-id"][-1]["event_type"] == "rfq_send_approved"

@@ -160,6 +160,20 @@ def test_the_log_filters_by_address_or_subject(admin_client):
     assert [r["to_email"] for r in client.get("/admin/emails/log?q=invit").json()["items"]] == ["bo@example.com"]
 
 
+def test_superadmin_lists_and_previews_procurement_alerts(admin_client):
+    client, _ = admin_client
+    kinds = {item["key"]: item for item in client.get("/admin/emails/kinds").json()["items"]}
+    for key in ("proposal_invite", "proposal_received", "rfq_received", "rfq_response_received"):
+        assert kinds[key]["editable"] and kinds[key]["enabled"]
+        wording = kinds[key]["default"]
+        preview = client.post(f"/admin/emails/kinds/{key}/preview", json={
+            "subject": wording["subject"], "body": wording["body"], "button_label": wording["button_label"],
+        })
+        assert preview.status_code == 200
+        assert preview.json()["errors"] == {}
+        assert 'href="https://example.com/' in preview.json()["html"]
+
+
 def test_a_one_off_email_goes_to_each_address_on_its_own(admin_client, mail):
     client, _ = admin_client
     sent, logged, _ = mail

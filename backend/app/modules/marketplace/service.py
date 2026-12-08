@@ -634,6 +634,7 @@ async def submit_rfq(
     needed_by: str | None = None,
     listing: str | None = None,
     sourced_request_id: str | None = None,
+    supplier_contact_email: str | None = None,
 ) -> dict:
     ws = await sb_select("workspaces", filters=[("id", "eq", workspace_id)], single=True)
     if not ws:
@@ -661,6 +662,8 @@ async def submit_rfq(
         if sourced_request_id and again.get("sender_workspace_id") != sender_workspace_id:
             raise HTTPException(409, "Request identifier already in use.")
         await _hand_rfq_to_agent(workspace_id, again["id"])      # safe to repeat: still one task
+        if sourced_request_id:
+            return {**again, **await _email_rfq_owner(ws, again, recipient_company, supplier_contact_email)}
         return again
     rfq_id = sourced_request_id or str(uuid4())
     rfq = {
@@ -684,8 +687,8 @@ async def submit_rfq(
     if sourced_request_id:
         filters.append(("updated_at", "eq", ws["updated_at"]))
     updated = await sb_update("workspaces", filters=filters, payload={"data": merged, "updated_at": now})
-    if sourced_request_id and not updated:
-        raise HTTPException(409, "Supplier records changed. Retry sending this draft.")
+    if not updated:
+        raise HTTPException(409, "Supplier records changed. Retry sending this request.")
 
     # Record the outbound RFQ in the sender's workspace for tracking
     if sender_user_id and sender_workspace_id and sender_workspace_id != workspace_id:
@@ -710,7 +713,31 @@ async def submit_rfq(
             pass  # outbound tracking failure must not break the submission
 
     await _hand_rfq_to_agent(workspace_id, rfq_id)
+    email = await _email_rfq_owner(ws, rfq, recipient_company, supplier_contact_email)
+    if sourced_request_id:
+        return {**rfq, **email}
     return rfq
+
+
+async def _email_rfq_owner(ws: dict, rfq: dict, company: str, fallback_email: str | None) -> dict:
+    from app.shared.email.resend import send_rfq_received_email
+    from app.shared.email.workspace import workspace_inbox_url, workspace_owner_email
+
+    try:
+        owner = await workspace_owner_email(ws) or fallback_email
+        if not owner:
+            return {"email_status": "no_contact", "email_error": None}
+        title = rfq.get("listing") or ", ".join(str(item["name"]) for item in rfq["items"] if item.get("name")) or "Request for quotation"
+        result = await send_rfq_received_email(
+            to_email=owner, sender_name=rfq["customer_name"], sender_email=rfq["customer_email"],
+            supplier_name=company, request_title=title, request_message=rfq.get("message") or "",
+            inbox_url=workspace_inbox_url("/operations?tab=Sales&sub=Quotations"),
+            idempotency_key=f"rfq:{rfq['id']}:supplier-notice",
+        )
+        return {"email_status": "sent" if result.sent else "failed", "email_error": None if result.sent else result.error}
+    except Exception:
+        logging.getLogger(__name__).warning("could not notify the owner about RFQ %s", rfq["id"], exc_info=True)
+        return {"email_status": "failed", "email_error": "Could not send the supplier email."}
 
 
 async def note_sent_request(user_id: str, workspace_id: str, request_id: str, recipient: str, items: list[dict], message: str | None) -> None:
@@ -989,7 +1016,13 @@ async def _approve_rfq(
                         break
                 if updated:
                     s_merged = {**s_data, "financials": {**s_fin, "sent_rfqs": sent_rfqs}}
-                    await sb_update("workspaces", filters=[("id", "eq", sender_workspace_id)], payload={"data": s_merged, "updated_at": now})
+                    saved = await sb_update("workspaces", filters=[("id", "eq", sender_workspace_id)], payload={"data": s_merged, "updated_at": now})
+                    if saved:
+                        from app.shared.email.workspace import notify_rfq_response_owner
+                        await notify_rfq_response_owner(
+                            owner_id=sender_ws.get("user_id"), requester_email=rfq["customer_email"],
+                            supplier_name=company_name, reference=quote["quotation_id"], rfq_id=rfq["id"],
+                        )
         except Exception:
             pass
 

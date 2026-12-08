@@ -286,30 +286,12 @@ async def send_rfq_draft(user: dict, workspace_id: str, request_id: str, body: S
 
     requirements = [r["text"] for r in request.get("requirements") or []]
     message = "\n".join(filter(None, [request.get("description"), *requirements]))
-    await submit_rfq(workspace_id=target, customer_name=user.get("name") or email, customer_email=email,
+    received = await submit_rfq(workspace_id=target, customer_name=user.get("name") or email, customer_email=email,
                      items=[{"name": request["title"], "quantity": 1, "notes": None}], message=message,
-                     sender_workspace_id=workspace_id, sourced_request_id=request_id)
-
-    # The RFQ is available in the supplier's workspace immediately. If its public
-    # listing has a contact address, notify that contact as well; the marketplace
-    # delivery remains valid if email is unavailable or temporarily fails.
-    email_status = "no_contact"
-    email_error = None
-    supplier_email = str(supplier.get("contact_email") or "").strip()
-    if supplier_email:
-        try:
-            from app.core.config import get_settings
-            from app.shared.email.resend import send_rfq_received_email
-            base = str(get_settings().frontend_url or "").split(",")[0].strip().rstrip("/")
-            inbox_url = f"{base}/operations?tab=Procurement" if base else "/operations?tab=Procurement"
-            mail = await send_rfq_received_email(to_email=supplier_email, sender_name=user.get("name") or email,
-                sender_email=email, supplier_name=supplier.get("name") or "Supplier", request_title=request["title"],
-                request_message=message, inbox_url=inbox_url, idempotency_key=f"rfq:{request_id}:supplier-notice")
-            email_status = "sent" if mail.sent else "failed"
-            email_error = None if mail.sent else mail.error
-        except Exception as exc:  # noqa: BLE001 - the marketplace request is already safely delivered
-            email_status = "failed"
-            email_error = str(exc)[:240]
+                     sender_workspace_id=workspace_id, sourced_request_id=request_id,
+                     supplier_contact_email=str(supplier.get("contact_email") or "").strip() or None)
+    email_status = received["email_status"]
+    email_error = received["email_error"]
 
     for _ in range(3):
         row = await _owned_workspace(user_id, workspace_id)

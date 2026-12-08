@@ -523,6 +523,25 @@ async def send_rfq_received_email(
                 "request_message": request_message, "link": inbox_url})
 
 
+async def send_proposal_received_email(
+    *, to_email: str, sender_name: str, business_name: str, proposal_title: str,
+    request_title: str | None, inbox_url: str, proposal_id: str,
+) -> EmailDeliveryResult:
+    values = {"sender_name": sender_name, "business_name": business_name, "proposal_title": proposal_title,
+              "request_context": f"In response to: {request_title}" if request_title else "", "link": inbox_url}
+    return await send_catalog_notice("proposal_received", to_email, values, f"proposal:{proposal_id}:owner-notice")
+
+
+async def send_catalog_notice(kind: str, to_email: str, values: dict, idempotency_key: str) -> EmailDeliveryResult:
+    from app.shared.email import catalog
+
+    subject, text, html = catalog.render(kind, {}, values, footer_html=_FOOTER_HTML, footer_text=_FOOTER_TEXT)
+    return await send_email_via_resend(
+        to_email=to_email, subject=subject, text_content=text, html_content=html,
+        kind=kind, values=values, idempotency_key=idempotency_key,
+    )
+
+
 async def send_document_share_email(
     *,
     to_email: str,

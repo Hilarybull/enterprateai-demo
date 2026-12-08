@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -42,14 +43,14 @@ async def _save_data(ws_id: str, user_id: str, data: dict) -> None:
         )
 
 
-async def _save_data_any_user(ws_id: str, data: dict) -> None:
+async def _save_data_any_user(ws_id: str, data: dict) -> bool:
     """Save workspace data without user_id filter (for cross-tenant writes like inbox delivery)."""
     now = _now()
-    await sb_update(
+    return bool(await sb_update(
         "workspaces",
         filters=[("id", "eq", ws_id)],
         payload={"data": data, "updated_at": now},
-    )
+    ))
 
 
 # ─── Preferences ─────────────────────────────────────────────────────────────
@@ -578,11 +579,31 @@ async def submit_proposal(user_id: str, workspace_id: str | None, payload: dict)
         fresh_rec_ws = await sb_select("workspaces", filters=[("id", "eq", recipient_ws_id)], single=True)
         fresh_rec_data = dict((fresh_rec_ws or {}).get("data") or {}) if fresh_rec_ws else dict(rec_data)
         fresh_rec_data["proposal_inbox"] = [submission] + (fresh_rec_data.get("proposal_inbox") or [])
-        await _save_data_any_user(recipient_ws_id, fresh_rec_data)
+        delivered = await _save_data_any_user(recipient_ws_id, fresh_rec_data)
     except Exception:
-        pass
+        delivered = False
+        logging.getLogger(__name__).warning("could not deliver proposal %s to the inbox", proposal_id, exc_info=True)
+
+    if delivered:
+        await _email_proposal_owner(fresh_rec_ws or rec_ws, submission)
 
     return submission
+
+
+async def _email_proposal_owner(workspace: dict, submission: dict) -> None:
+    from app.shared.email.resend import send_proposal_received_email
+    from app.shared.email.workspace import workspace_inbox_url, workspace_owner_email
+
+    try:
+        owner = await workspace_owner_email(workspace)
+        if owner:
+            await send_proposal_received_email(
+                to_email=owner, sender_name=submission["proposer_name"], business_name=submission["recipient_name"],
+                proposal_title=submission.get("title") or "Proposal", request_title=submission.get("request_title"),
+                inbox_url=workspace_inbox_url("/operations?tab=Procurement&sub=Inbox"), proposal_id=submission["id"],
+            )
+    except Exception:
+        logging.getLogger(__name__).warning("could not notify the owner about proposal %s", submission["id"], exc_info=True)
 
 
 async def _submit_to_unclaimed(user_id: str, proposer_id: str, proposer_data: dict, payload: dict) -> dict:

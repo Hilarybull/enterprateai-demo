@@ -24,12 +24,14 @@ KINDS: dict[str, dict[str, Any]] = {
     "password_otp": {"label": "Password verification code", "description": "The code that confirms a password change.", "essential": True},
     "task_code": {"label": "Task sign-in code", "description": "The code that saves a task started on the homepage.", "essential": True},
     "workspace_invitation": {"label": "Workspace invitation", "description": "A team member invited to a workspace.", "essential": False},
-    "proposal_invite": {"label": "Proposal invitation", "description": "A business invites someone to answer its RFP.", "essential": False},
-    "rfq_received": {"label": "RFQ notification", "description": "Sent to a selected supplier when a buyer sends a request for quotation.", "essential": True},
+    "proposal_invite": {"label": "RFP invitation received", "description": "A business invites someone to answer its RFP.", "essential": False},
+    "proposal_received": {"label": "Proposal submission received", "description": "Alerts the workspace owner when a proposal arrives in their inbox.", "essential": False},
+    "rfq_received": {"label": "RFQ request received", "description": "Alerts the supplier workspace owner when a buyer sends a request for quotation.", "essential": True},
     "document_share": {"label": "Document shared", "description": "A business shares a document by email.", "essential": True},
     "invoice_share": {"label": "Invoice sent", "description": "A business emails an invoice from Business Operations.", "essential": True},
     "agent_document": {"label": "Sent by the Agent", "description": "Quotes, invoices and documents the Agent sends for a business after the owner approves.", "essential": True},
     "quote_sent": {"label": "Quotation received", "description": "A buyer receives the quotation a business approved.", "essential": True},
+    "rfq_response_received": {"label": "RFQ response received by owner", "description": "Alerts the buyer's workspace owner when a supplier answers an RFQ sent by someone else.", "essential": False},
     "quote_question": {"label": "Question about a quotation", "description": "Tells a business its customer asked about a quotation.", "essential": False},
     "quote_customer_action": {"label": "Customer acted on a quotation", "description": "Tells a business its customer accepted, declined or replied.", "essential": False},
     "claim_code": {"label": "Claim verification code", "description": "The code that proves someone manages a business they are claiming.", "essential": True},
@@ -74,6 +76,10 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "subject": "New request for quotation from {sender_name}: {request_title}",
         "body": "{sender_name} sent {supplier_name} a request for quotation.\n\n{request_title}\n\n{request_message}\n\n{link}",
         "button": "Review request", "variables": ["sender_name", "supplier_name", "request_title", "request_message", "link"], "required": ["link"]},
+    "proposal_received": {
+        "subject": "New proposal from {sender_name}: {proposal_title}",
+        "body": "{sender_name} submitted a proposal to {business_name}.\n\nProposal: {proposal_title}\n{request_context}\n\n{link}",
+        "button": "Review proposal", "variables": ["sender_name", "business_name", "proposal_title", "request_context", "link"], "required": ["link"]},
     "document_share": {
         "subject": "{sender_label} shared {article} {doc_label} with you",
         "body": "{sender_label} shared {article} {doc_label} with you via {app_name}.\n\nThis link expires in {expires}.\n\n{link}",
@@ -86,6 +92,10 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "subject": "Quotation received from {business_name}",
         "body": "Hi {customer_name},\n\n{business_name} has responded to your request for quotation.\n\nReference: {reference}\nTotal: {total}\nValid for: {valid_days} days\n\nPlease find the quotation PDF attached to this email.",
         "button": "", "variables": ["customer_name", "business_name", "reference", "total", "valid_days"], "required": []},
+    "rfq_response_received": {
+        "subject": "{supplier_name} responded to your request for quotation",
+        "body": "{supplier_name} has submitted a quotation to your workspace.\n\nQuotation reference: {reference}\n\n{link}",
+        "button": "Open sent RFQs", "variables": ["supplier_name", "reference", "link"], "required": ["link"]},
     "quote_question": {
         "subject": "Question about quotation {reference} from {customer_name}",
         "body": "{customer_name} has a question about quotation {reference} before deciding:\n\n{question}\n\n{link}\n\nReply to this email to answer {customer_name} directly. The quotation stays open until they accept or decline it.",
@@ -140,6 +150,8 @@ PUBLIC_NAMES = {
     "bulk": "news and updates", "manual": "news and updates",
     "claim_invitation": "invitations to claim your business profile", "claim_decision": "updates about your business claim",
     "marketplace_team_invite": "Marketplace team invitations", "proposal_invite": "proposal invitations",
+    "proposal_received": "updates about new proposal submissions",
+    "rfq_response_received": "updates about answers to your quote requests",
     "quote_customer_action": "updates on your quotations", "quote_question": "questions about your quotations",
     "workspace_invitation": "workspace invitations",
 }
@@ -341,7 +353,7 @@ async def record_event(*, event_id: str, type_: str, message_id: str | None, at:
 # ── Opting out ──────────────────────────────────────────────────────────────────────────────────
 # Optional emails carry an unsubscribe link (and the one-click header mail apps show as a button). Activation tips and
 # claim invitations have their own unsubscribe already; an opt-out from "all" stops them too. Essential emails never stop.
-OPT_OUT_LINKED = {"workspace_invitation", "proposal_invite", "quote_question", "quote_customer_action", "claim_decision", "marketplace_team_invite", "manual", "bulk"}
+OPT_OUT_LINKED = {"workspace_invitation", "proposal_invite", "proposal_received", "rfq_response_received", "quote_question", "quote_customer_action", "claim_decision", "marketplace_team_invite", "manual", "bulk"}
 OPT_OUT_HONOURED = OPT_OUT_LINKED | {"activation", "claim_invitation"}
 
 

@@ -5,6 +5,8 @@ the in-memory business records, so the request and its task are exercised as one
 """
 import copy
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -24,7 +26,14 @@ class Market:
     """The Marketplace's own storage and outside services, pointed at the test environment."""
 
     def __init__(self, monkeypatch, env):
+        from app.shared.email import resend, workspace
+
         self.env, self.emails = env, []
+        self.owner_notice = AsyncMock(return_value=SimpleNamespace(sent=True, error=None))
+        self.response_notice = AsyncMock(return_value=SimpleNamespace(sent=True, error=None))
+        monkeypatch.setattr(resend, "send_rfq_received_email", self.owner_notice)
+        monkeypatch.setattr(resend, "send_catalog_notice", self.response_notice)
+        monkeypatch.setattr(workspace, "workspace_owner_email", AsyncMock(return_value="owner@example.test"))
         env.businesses["A"]["data"]["marketplace"] = {"is_active": True}
         env.businesses["B"]["data"]["marketplace"] = {"is_active": True}
 
@@ -35,6 +44,7 @@ class Market:
 
         async def update(table, filters=None, payload=None, **_):
             env.businesses[{f[0]: f[2] for f in filters}["id"]]["data"] = copy.deepcopy(payload["data"])
+            return [{"id": {f[0]: f[2] for f in filters}["id"]}]
 
         async def load(user_id, workspace_id=None):
             return await select("workspaces", [("id", "eq", workspace_id or "A")])
@@ -102,6 +112,11 @@ def test_a_request_starts_exactly_one_task_however_often_it_arrives(market):
     # The buyer's browser sends it again; the hand-off is repeated; the owner asks from the row.
     again = market.request()
     assert again["id"] == rfq["id"] and len(env.fin["rfq_requests"]) == 1
+    market.owner_notice.assert_awaited_once()
+    notice = market.owner_notice.call_args.kwargs
+    assert notice["to_email"] == "owner@example.test"
+    assert notice["inbox_url"].endswith("/operations?tab=Sales&sub=Quotations")
+    assert notice["idempotency_key"] == f"rfq:{rfq['id']}:supplier-notice"
     run(agent_rfq.received(env.orch, "A", rfq["id"]))
     asked = env.submit(capability="enquiry_to_quote", params={"rfq_id": rfq["id"]}, channel="ui_action", source_reference="anything")
     assert asked["duplicate"] is True and asked["run"]["id"] == r["id"]
@@ -226,6 +241,8 @@ def test_approving_sends_once_charges_one_credit_and_marks_the_request_responded
     assert q["status"] == "sent" and (row["status"], row["quote_id"], row["responded_by"], row["agent_run_id"]) == ("approved", q["id"], "agent", r["id"])
     assert "draft_quote_id" not in env.fin["rfq_requests"][0]
     mine = env.businesses["B"]["data"]["financials"]["sent_rfqs"][0]      # the buyer's own record of what they asked for
+    market.response_notice.assert_awaited_once()
+    assert market.response_notice.call_args.args[:2] == ("rfq_response_received", "owner@example.test")
     assert (mine["status"], mine["quote_id"], mine["quote_ref"], mine["quote_total"]) == ("approved", q["id"], q["reference"], 3600.0)
     # It can't be answered a second time, by hand or by the Agent, and nothing more is charged.
     with pytest.raises(HTTPException) as e:
