@@ -115,6 +115,11 @@ def build(data: Dict[str, Any] | None, today: date) -> Dict[str, Any]:
     fx_notes = []
     invoices = _in_business_currency(data, invoices, fx_notes)
     expenses = _in_business_currency(data, expenses, fx_notes)
+    ledger_sales = _in_business_currency(data, [
+        {**sale, "total_amount": sale.get("total")}
+        for sale in fin.get("sales_ledger") or []
+        if isinstance(sale, dict) and not sale.get("archived") and _status(sale) not in NOT_SALES
+    ], fx_notes)
     out: Dict[str, Any] = {"histories": {}, "fills": {}, "sources": {}, "counts": {}}
     out["figure_notes"] = list(dict.fromkeys(fx_notes))
 
@@ -127,6 +132,25 @@ def build(data: Dict[str, Any] | None, today: date) -> Dict[str, Any]:
         k = _key(d)
         revenue[k] = revenue.get(k, 0.0) + invoice_net(inv)
         product_cost[k] = product_cost.get(k, 0.0) + invoice_product_cost(inv)
+
+    ledger_cash = 0.0
+    ledger_has_payment = False
+    ledger_receivables = []
+    for sale in ledger_sales:
+        sold = _day(sale.get("date") or sale.get("recorded_at"))
+        if not sold or sold > today:
+            continue
+        month = _key(sold)
+        amount = _num(sale.get("total_amount"))
+        cost = _num(sale.get("cost_of_sales"))
+        revenue[month] = revenue.get(month, 0.0) + amount
+        product_cost[month] = product_cost.get(month, 0.0) + cost
+        paid_on = _day(sale.get("paid_at")) or sold
+        if (sale.get("paid") is True or _status(sale) == "paid") and paid_on <= today:
+            ledger_cash += amount - cost
+            ledger_has_payment = ledger_has_payment or amount > 0
+        else:
+            ledger_receivables.append((sale, amount, month))
 
     direct: Dict[str, float] = {}
     running: Dict[str, float] = {}
@@ -156,6 +180,8 @@ def build(data: Dict[str, Any] | None, today: date) -> Dict[str, Any]:
         out["product_costs_by_month"] = {m: r2(product_cost.get(m, 0.0)) for m in months if product_cost.get(m)}
         out["sources"]["histories"] = (f"{len(invoices)} invoices (by invoice date, excluding VAT) and {len(expenses)} expenses "
                                        "from your records")
+        if ledger_sales:
+            out["sources"]["histories"] += ", plus ledger sales by sale date"
     out["counts"] = {"invoices": len(invoices), "expenses": len(expenses)}
     from app.modules.scenario_intelligence.baseline import LEVEL_MONTHS
     end = today.year * 12 + today.month
@@ -250,10 +276,10 @@ def build(data: Dict[str, Any] | None, today: date) -> Dict[str, Any]:
                                 expense_records=sum(1 for e in expenses if (d := expense_date(e)) and _key(d) == cm))
     from app.modules.agent.business import invoice_outstanding
     receivables = sum(invoice_outstanding(i) for i in invoices if (d := invoice_date(i)) and d <= today and _key(d) == cm)
-    out["current_month"]["receivables"] = round(receivables, 2)
+    out["current_month"]["receivables"] = round(receivables + sum(amount for _, amount, month in ledger_receivables if month == cm), 2)
     from app.modules.agent import business as bz
     position = bz.cash_position(data, today)
-    out["current_month"]["cash"] = position["cash"] if position["recorded"] else None
+    out["current_month"]["cash"] = round(position["cash"] + ledger_cash, 2) if position["recorded"] or ledger_has_payment else None
     schedules = {"pending_receivables_schedule": [0.0] * 26, "pending_payables_schedule": [0.0] * 26}
     weekly = {"pending_receivables_weekly": [0.0] * 13, "pending_payables_weekly": [0.0] * 13}
     def add_schedule(key, doc, amount):
@@ -267,6 +293,8 @@ def build(data: Dict[str, Any] | None, today: date) -> Dict[str, Any]:
     for inv in invoices:
         if (invoice_date(inv) or date.max) <= today:
             add_schedule("pending_receivables_schedule", inv, bz.invoice_outstanding(inv))
+    for sale, amount, _ in ledger_receivables:
+        add_schedule("pending_receivables_schedule", sale, amount)
     for exp in expenses:
         if (expense_date(exp) or date.max) <= today and _status(exp) != "paid":
             gross = _num(exp.get("price") or exp.get("amount") or exp.get("total_amount"))

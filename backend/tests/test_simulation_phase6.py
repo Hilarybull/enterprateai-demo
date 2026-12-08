@@ -82,6 +82,23 @@ def test_this_month_so_far():
     assert {key: cm[key] for key in expected} == expected
 
 
+def test_baseline_includes_paid_and_unpaid_ledger_sales():
+    today = date(2026, 12, 8)
+    data = {"financials": {"sales_ledger": [
+        dict(date="2026-12-07", total=23000, paid=True, paid_at="2026-12-07", cost_of_sales=250),
+        dict(date="2026-12-08", total=100, paid=False),
+        dict(date="2026-12-09", total=500, paid=True),
+    ]}}
+    state = S()
+    updates = si._phase5_from_records(state, data, {}, today)
+    assert updates["revenue_by_month"]["2026-12"] == 23100
+    assert updates["starting_cash"] == 22750
+    assert updates["opening_accrual_balance"] == 100
+    _, summary = P.project(state.model_copy(update=updates), "do_nothing_projection", {}, 3, as_of=today)
+    assert summary["current_month"]["recorded_so_far"]["revenue"] == 23100
+    assert summary["current_month"]["cash_today"] == 22750
+
+
 def test_owner_settings_win_but_payment_terms_come_from_the_records():
     """The owner set VAT at 5%: kept. The page sent 50-day terms (an average of typed customer terms): replaced by DSO 18."""
     st = S(revenue_monthly=2000, expenses_monthly=600, sales_tax_rate_pct=5, payment_terms_days=50)
