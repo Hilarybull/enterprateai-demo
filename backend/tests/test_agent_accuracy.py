@@ -49,6 +49,26 @@ def test_records_come_with_complete_totals_filters_and_newest_first():
     assert summary["summary"]["invoices_by_currency"]["GBP"]["outstanding"] == 15000.0
 
 
+
+def test_paid_ledger_sales_reach_agent_financials_and_can_be_looked_up():
+    env = Env()
+    data = seed(env)
+    data["financials"]["sales_ledger"] = [
+        {"reference": "SALE-1", "date": "2026-10-01", "paid": True, "total": 23000,
+         "cost_of_sales": 250, "currency": "GBP", "customer_name": "Ledger customer"},
+        {"reference": "SALE-2", "date": "2026-09-30", "paid": False, "total": 400, "currency": "GBP"},
+        {"reference": "SALE-3", "date": "2026-10-02", "paid": True, "total": 500, "currency": "GBP"},
+        {"reference": "SALE-4", "date": "2026-10-01", "paid": True, "archived": True, "total": 1000},
+    ]
+    snapshot = facts.snapshot(data, TODAY)
+    assert snapshot["revenue_all_time"] == 46000
+    assert snapshot["cash_on_record"] == 40150
+    assert snapshot["invoices_by_currency"]["GBP"]["received"] == 23000
+    page = run(read_records(env.orch, USER, "A", {"section": "sales_ledger", "status": "unpaid", "limit": 1}))
+    assert [row["reference"] for row in page["records"]] == ["SALE-2"]
+    assert page["totals"]["by_currency"]["GBP"]["outstanding"] == 400
+
+
 # ── No unconfirmed figure reaches the owner ───────────────────────────────────────────────────────────────────────────
 
 @pytest.fixture()
@@ -101,3 +121,32 @@ def test_an_earlier_reply_never_vouches_for_its_own_figure(model):
                tool_chat.Reply(text="You're owed **£15,000.00** in total, of which £6,000.00 is overdue.", provider="claude")]
     out = say(env, "remind me what's owed", history=history)
     assert "21,750" not in out["message"] and "£15,000.00" in out["message"] and len(seen) == 2
+
+
+def test_saved_validation_score_preview_uses_the_edited_inputs_without_charging(monkeypatch):
+    from fastapi import HTTPException
+    from app.modules.idea_validation import router as validation
+
+    saved = {"validation_history": [
+        {"id": "idea-1", "type": "v4_validation", "journey": "comprehensive",
+         "result": {"scores": {"potential_score": 48}}},
+    ]}
+
+    async def get_workspace(*, user_id, workspace_id):
+        assert (user_id, workspace_id) == (OWNER, "A")
+        return SimpleNamespace(data=saved)
+
+    monkeypatch.setattr(validation, "get_workspace", get_workspace)
+
+    def unexpected_charge(*args, **kwargs):
+        pytest.fail("Score previews must never use the credit guard.")
+
+    monkeypatch.setattr(validation, "credit_guard", unexpected_charge)
+    body = validation.ValidationRescoreRequest(inputs={"step1": {"idea_name": "Repairs"}})
+    preview = run(validation.preview_validation_score("A", "idea-1", body, USER))
+    assert isinstance(preview["scores"]["potential_score"], (float, int))
+    assert saved["validation_history"][0]["result"]["scores"]["potential_score"] == 48
+
+    with pytest.raises(HTTPException) as error:
+        run(validation.preview_validation_score("A", "other-idea", body, USER))
+    assert error.value.status_code == 404

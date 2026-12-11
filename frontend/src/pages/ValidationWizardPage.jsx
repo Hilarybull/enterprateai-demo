@@ -542,6 +542,9 @@ export default function ValidationWizardPage() {
   const [v4Error, setV4Error] = useState(null);
   const v4ErrorRef = useRef(null);
   const [v4Saving, setV4Saving] = useState(false);
+  const [v4Previewing, setV4Previewing] = useState(false);
+  const [v4ScorePreview, setV4ScorePreview] = useState(null);
+  const scorePreview = v4ScorePreview?.form === v4Form ? v4ScorePreview.result : null;
   const [v4Suggesting, setV4Suggesting] = useState(null); // "${step}_${field}" when loading
 
   const V4_IDEA_TYPES = [
@@ -721,6 +724,23 @@ export default function ValidationWizardPage() {
         {busy ? "Thinking..." : "AI Suggest"}
       </button>
     );
+  }
+
+  async function previewV4Score() {
+    if (!savedV4Result || !activeWorkspaceId) return;
+    setV4ScorePreview(null);
+    setV4Error(null);
+    setV4Previewing(true);
+    try {
+      const path = `/validation/${encodeURIComponent(activeWorkspaceId)}/history/${encodeURIComponent(savedV4Result.id)}/score-preview`;
+      const inputs = Object.fromEntries(Object.entries(v4Form).filter(([key]) => /^step(?:[1-9]|1[0-2])$/.test(key)));
+      const result = await apiRequest(path, "POST", { inputs });
+      setV4ScorePreview({ result, form: v4Form });
+    } catch (error) {
+      setV4Error(humanizeValidationError(error));
+    } finally {
+      setV4Previewing(false);
+    }
   }
 
   async function handleV4Evaluate() {
@@ -4607,6 +4627,11 @@ export default function ValidationWizardPage() {
                     </div>
 
                     {/* Navigation */}
+                    {isLast && scorePreview && (
+                      <p role="status" className="mt-4 rounded-lg bg-slate-50 p-3 text-sm">
+                        Updated score preview: {scorePreview.scores.potential_score}/100. A new report includes fresh research.
+                      </p>
+                    )}
                     <div className="mt-6 flex items-center justify-between gap-3">
                       <button type="button" onClick={goBack} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50">
                         <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M19 12H5m7 7l-7-7 7-7" /></svg>
@@ -4614,11 +4639,14 @@ export default function ValidationWizardPage() {
                       </button>
                       {isLast ? (
                         <div className="flex flex-wrap items-center justify-end gap-3">
-                          {savedV4Result && (
-                            <Button type="button" disabled={v4Saving} onClick={() => editHistoryEntry(savedV4Result)}>
+                          {savedV4Result && <>
+                            <Button type="button" disabled={v4Saving || v4Previewing} onClick={previewV4Score}>
+                              {v4Previewing ? "Checking score…" : "Preview updated score · 0 credits"}
+                            </Button>
+                            <Button type="button" disabled={v4Saving || v4Previewing} onClick={() => editHistoryEntry(savedV4Result)}>
                               View saved results · 0 credits
                             </Button>
-                          )}
+                          </>}
                           {v4Journey === "basic" && (
                             <button
                               type="button"
@@ -4633,7 +4661,7 @@ export default function ValidationWizardPage() {
                           )}
                           <button
                             type="button"
-                            disabled={v4Saving}
+                            disabled={v4Saving || v4Previewing}
                             onClick={() => { if (triggerDemoGate?.("validation")) return; setCreditModal({ featureName: savedV4Result ? "New validation report" : "Idea Validation", creditCost: v4Journey === "comprehensive" ? 25 : 0, featureCode: v4Journey === "comprehensive" ? "idea_validation_comprehensive" : "idea_validation", onConfirm: () => { setCreditModal(null); markV4StepComplete(v4Step); handleV4Evaluate(); } }); }}
                             className="flex items-center gap-2 rounded-xl bg-brand-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-brand-700 disabled:opacity-50"
                           >

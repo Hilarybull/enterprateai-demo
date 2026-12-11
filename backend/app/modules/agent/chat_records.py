@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 
-_DOCS = {"invoices", "quotes", "expenses", "receipts", "contracts"}
+_DOCS = {"invoices", "quotes", "expenses", "receipts", "contracts", "sales_ledger", "purchase_orders"}
 _DATE_KEYS = ("issued_at", "issue_date", "date", "expense_date", "paid_at", "created_at")
 
 
@@ -38,6 +38,13 @@ def _totals(section: str, records: list[dict], data: dict, today: date, bz) -> d
         t["count"] += 1
         if section in ("invoices", "quotes"):
             t["total"] += bz.invoice_total(r)
+        elif section == "sales_ledger":
+            amount = bz.money(r.get("total"))
+            t["total"] += amount
+            if bz.ledger_sale_paid(r):
+                t["received"] = round(t.get("received", 0.0) + amount, 2)
+            else:
+                t["outstanding"] = round(t.get("outstanding", 0.0) + amount, 2)
         else:
             t["total"] += bz.money(r.get("total_amount") or r.get("amount") or r.get("price"))
         if section == "invoices" and bz.status_of(r) not in ("draft", "void", "voided", "cancelled", "canceled"):
@@ -107,6 +114,8 @@ async def read_records(orch, user, business_id, args):
                                 "amount": payment.get("amount"), "currency": bz.doc_currency(invoice, bz.currency_of(data)),
                                 "status": "issued", "delivery_status": "sent" if receipt.get("sent_at") else "not_sent"})
                 seen.add(receipt["number"])
+    elif section == "sales_ledger":
+        records = [{**sale, "status": "paid" if bz.ledger_sale_paid(sale) else "unpaid"} for sale in bz.ledger_sales(data)]
     elif section in _DOCS:
         if section == "quotes":
             records = bz.quotes_of(data)
@@ -118,7 +127,11 @@ async def read_records(orch, user, business_id, args):
     # Filters: a status ("unpaid", "overdue", "paid", "draft", "sent"…) and a customer or supplier name, as the owner asked
     wanted = str(args.get("status") or "").strip().lower()
     if wanted:
-        records = [r for r in records if _matches_status(r, wanted, today, bz)]
+        if section == "sales_ledger":
+            status = "unpaid" if wanted in {"owed", "outstanding"} else wanted
+            records = [r for r in records if r["status"] == status]
+        else:
+            records = [r for r in records if _matches_status(r, wanted, today, bz)]
     who = " ".join(str(args.get("name") or "").lower().split())
     if who:
         keys = ("customer_name", "vendor_name", "name", "supplier_name", "recipient")

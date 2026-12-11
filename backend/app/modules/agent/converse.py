@@ -127,13 +127,15 @@ def records_of(data: dict) -> dict:
     """What the business's own records show, for the model to answer from (the owner, 28 Oct: called "pre-revenue" with
     ₦994,276 received)."""
     from datetime import date
-    from app.modules.agent import figures, research
-    paid = research.paid_invoices(data, date.today())
-    f = figures.of(data)
+    from app.modules.agent import business as bz, figures, research
+    today = date.today()
+    paid = research.paid_invoices(data, today)
+    ledger = bz.paid_ledger_sales(data, today)
+    f = figures.of(data, today)
     ccy = research.task_currency(data)
-    return {"revenue_received_all_time": research.money(sum(v for _i, _d, v in paid), ccy) if paid else None,
+    return {"revenue_received_all_time": research.money(f["revenue_all_time"], ccy) if f.get("revenue_all_time") is not None else None,
             "monthly_revenue": research.money(f["revenue_monthly"], ccy) if f.get("revenue_monthly") else None,
-            "paid_invoices": len(paid), "trading": bool(paid), "paying_customers": f.get("clients") or 0}
+            "paid_invoices": len(paid), "paid_ledger_sales": len(ledger), "trading": bool(paid or ledger), "paying_customers": f.get("clients") or 0}
 
 
 def _figures(case: dict | None) -> dict:

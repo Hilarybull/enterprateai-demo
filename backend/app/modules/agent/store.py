@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import logging
 import re
-import logging
 from datetime import datetime
 from typing import Any
 
@@ -395,7 +394,10 @@ class SupabaseStore(Store):
                 if rows:
                     return True
             return False
-        except Exception as e:      # noqa: BLE001 - leases not set up yet: one process guard, as before
+        except Exception as e:
+            code = getattr(e, "code", None)
+            if code not in {"PGRST204", "42703"} or not any(field in str(e) for field in ("lease_owner", "lease_until")):
+                raise
             SupabaseStore._LEASES_MISSING = True
             logger.warning("agent run leases unavailable (apply migration 063): %s", e)
             return True

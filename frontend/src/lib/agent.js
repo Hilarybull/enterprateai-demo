@@ -477,13 +477,16 @@ export function offerFor(text, offers) {
 // conversations too"): the list, one, and saving the current one.
 export const listChats = (businessId) => apiRequest(`/businesses/${businessId}/agent/chats`, "GET");
 export const getChat = (businessId, id) => apiRequest(`/businesses/${businessId}/agent/chats/${id}`, "GET");
-// One save at a time per conversation, in the order made, each dated so an older one never lands over a newer one (the owner,
-// 30 Oct: the validation result posted, then gone after a visit to its page: a slow, retried older save had overwritten it)
+// Chat history shares one workspace row, so saves from this tab take turns across conversations.
 const saving = new Map();
 export function saveChat(businessId, id, messages) {
-  const key = `${businessId}:${id}`;
+  const key = conversationKey(businessId);
+  const checkOwner = replyOwner(businessId);
   const body = { messages, client_at: Date.now() };
-  const put = () => apiRequest(`/businesses/${businessId}/agent/chats/${id}`, "PUT", body);
+  const put = () => {
+    checkOwner();
+    return apiRequest(`/businesses/${businessId}/agent/chats/${id}`, "PUT", body);
+  };
   const next = (saving.get(key) || Promise.resolve()).catch(() => {}).then(() => put().catch(() => put()));      // tried once more if it fails
   saving.set(key, next);
   const clear = () => { if (saving.get(key) === next) saving.delete(key); };

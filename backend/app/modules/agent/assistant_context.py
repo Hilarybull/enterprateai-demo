@@ -40,7 +40,7 @@ def revenue(data: dict, now: datetime) -> dict:
     """Money received in the last 12 months, month by month, against the 12 months before."""
     from app.modules.agent import research
     # The same reading as the research and the funding check: received, in the workspace's currency
-    pays = [(datetime(d.year, d.month, d.day, tzinfo=now.tzinfo), v) for _i, d, v in research.paid_invoices(data, now.date())]
+    pays = [(datetime(d.year, d.month, d.day, tzinfo=now.tzinfo), v) for _i, d, v in research.received_sales(data, now.date())]
     months = [0.0] * 12
     start = now - timedelta(days=365)
     for t, a in pays:

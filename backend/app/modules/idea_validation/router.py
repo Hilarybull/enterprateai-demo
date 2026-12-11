@@ -4,7 +4,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 logger = logging.getLogger(__name__)
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from app.modules.idea_validation.schemas import (
     CreateValidationWorkspaceRequest,
@@ -144,6 +144,29 @@ async def evaluate_v4_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Validation failed: {type(exc).__name__}: {exc}",
         ) from exc
+
+
+class ValidationRescoreRequest(BaseModel):
+    inputs: dict[str, dict] = Field(max_length=12)
+
+
+@router.post("/{workspace_id}/history/{history_id}/score-preview")
+async def preview_validation_score(workspace_id: str, history_id: str, body: ValidationRescoreRequest,
+                                   user=Depends(get_current_user)) -> dict:
+    from app.modules.idea_validation.engine_v4 import evaluate_v4, v4_payload_to_input
+
+    workspace = await get_workspace(user_id=user["id"], workspace_id=workspace_id)
+    entry = next((item for item in (workspace.data or {}).get("validation_history") or []
+                  if isinstance(item, dict) and item.get("id") == history_id and item.get("type") == "v4_validation"
+                  and item.get("result")), None)
+    if not entry:
+        raise HTTPException(404, "Saved validation not found.")
+    inputs = {**body.inputs, "validation_mode": entry.get("journey") or "basic"}
+    try:
+        result = evaluate_v4(v4_payload_to_input(inputs))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(422, "Check the validation inputs and try again.") from exc
+    return {"scores": result["scores"], "verdict": result["verdict"]}
 
 
 @router.patch("/me", response_model=WorkspaceResponse)

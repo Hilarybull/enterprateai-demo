@@ -115,10 +115,9 @@ def build(data: Dict[str, Any] | None, today: date) -> Dict[str, Any]:
     fx_notes = []
     invoices = _in_business_currency(data, invoices, fx_notes)
     expenses = _in_business_currency(data, expenses, fx_notes)
+    from app.modules.agent import business as bz
     ledger_sales = _in_business_currency(data, [
-        {**sale, "total_amount": sale.get("total")}
-        for sale in fin.get("sales_ledger") or []
-        if isinstance(sale, dict) and not sale.get("archived") and _status(sale) not in NOT_SALES
+        {**sale, "total_amount": sale.get("total")} for sale in bz.ledger_sales(data)
     ], fx_notes)
     out: Dict[str, Any] = {"histories": {}, "fills": {}, "sources": {}, "counts": {}}
     out["figure_notes"] = list(dict.fromkeys(fx_notes))
@@ -133,8 +132,6 @@ def build(data: Dict[str, Any] | None, today: date) -> Dict[str, Any]:
         revenue[k] = revenue.get(k, 0.0) + invoice_net(inv)
         product_cost[k] = product_cost.get(k, 0.0) + invoice_product_cost(inv)
 
-    ledger_cash = 0.0
-    ledger_has_payment = False
     ledger_receivables = []
     for sale in ledger_sales:
         sold = _day(sale.get("date") or sale.get("recorded_at"))
@@ -146,10 +143,7 @@ def build(data: Dict[str, Any] | None, today: date) -> Dict[str, Any]:
         revenue[month] = revenue.get(month, 0.0) + amount
         product_cost[month] = product_cost.get(month, 0.0) + cost
         paid_on = _day(sale.get("paid_at")) or sold
-        if (sale.get("paid") is True or _status(sale) == "paid") and paid_on <= today:
-            ledger_cash += amount - cost
-            ledger_has_payment = ledger_has_payment or amount > 0
-        else:
+        if not bz.ledger_sale_paid(sale) or paid_on > today:
             ledger_receivables.append((sale, amount, month))
 
     direct: Dict[str, float] = {}
@@ -277,9 +271,8 @@ def build(data: Dict[str, Any] | None, today: date) -> Dict[str, Any]:
     from app.modules.agent.business import invoice_outstanding
     receivables = sum(invoice_outstanding(i) for i in invoices if (d := invoice_date(i)) and d <= today and _key(d) == cm)
     out["current_month"]["receivables"] = round(receivables + sum(amount for _, amount, month in ledger_receivables if month == cm), 2)
-    from app.modules.agent import business as bz
     position = bz.cash_position(data, today)
-    out["current_month"]["cash"] = round(position["cash"] + ledger_cash, 2) if position["recorded"] or ledger_has_payment else None
+    out["current_month"]["cash"] = position["cash"] if position["recorded"] else None
     schedules = {"pending_receivables_schedule": [0.0] * 26, "pending_payables_schedule": [0.0] * 26}
     weekly = {"pending_receivables_weekly": [0.0] * 13, "pending_payables_weekly": [0.0] * 13}
     def add_schedule(key, doc, amount):
