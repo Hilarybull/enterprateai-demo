@@ -3053,6 +3053,34 @@ class ReadinessService:
                 out = {**out, "subject": await self.get_subject(user_id, business_id, subject_type, subject_id, email)}
             return out
 
+    async def keep_current(self, user_id: str, business_id: str, subject_type: str, subject_id: str, email: str | None = None) -> bool:
+        """Check a scored case again when what it was scored on has changed: a new funding need, saved answers, evidence or a
+        newer checklist version (the owner, 11 Dec: "the scoring was not updating for the new readiness if there's an existing
+        score"). The check is the same deterministic, free calculation as "Run the check again", keyed to the case as it is
+        now, so it runs once per change. A case never checked, archived or cancelled, or a reader who may not run checks, is
+        left as it is. True when a new check ran."""
+        try:
+            ctx = await self._ctx(user_id, business_id, email)
+            self._need(ctx, subject_type, "assess")
+            row = await self._row("subjects", business_id, subject_id, subject_type)
+        except (Forbidden, Denied, NotFound):
+            return False
+        if row.get("status") in ("archived", "cancelled"):
+            return False
+        latest = await self._latest(row, succeeded_only=True)
+        if not latest:
+            return False
+        fresh = await self._freshness(latest, row, ctx, newest=latest)
+        if fresh.get("status") != "stale":
+            return False
+        hashes = self._hashes(await self._snapshot(row, ctx))
+        key = f"auto:{row['id']}:{row['revision']}:{engine.fingerprint(hashes)}"[:120]
+        try:
+            await self.request_assessment(user_id, business_id, subject_type, str(row["id"]), idempotency_key=key, email=email)
+        except (Conflict, Forbidden, Denied, rules.UnsupportedProfile):
+            return False
+        return True
+
     async def _request_assessment(self, user_id: str, business_id: str, subject_type: str, subject_id: str, *, revision: int | None = None,
                                   idempotency_key: str | None = None, email: str | None = None) -> dict:
         """Run the check. One logical run per idempotency key: a retry returns the same run.

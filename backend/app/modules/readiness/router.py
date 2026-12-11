@@ -406,9 +406,15 @@ async def new_need(business_id: str, subject_id: str, body: NewNeedIn, user=Depe
     # The form saved the new title already: the old need is named from its own amount, route and purpose
     was = (body.previous_title or "").strip() or (need_title(before) if str(before.get("title") or "").strip() == body.title.strip() else None)
     changes = {"title": body.title.strip(), "purpose": body.purpose.strip(), **({"target_amount": body.target_amount} if body.target_amount else {})}
-    return await _run(svc.replace_need(user["id"], business_id, subject_id, changes, user.get("email"),
-                                       provenance={"purpose": "You entered it", **({"target_amount": "You entered it"} if body.target_amount else {})},
-                                       summary=need_summary(before), previous_title=was))
+    async def replace_and_check():
+        made = await svc.replace_need(user["id"], business_id, subject_id, changes, user.get("email"),
+                                      provenance={"purpose": "You entered it", **({"target_amount": "You entered it"} if body.target_amount else {})},
+                                      summary=need_summary(before), previous_title=was)
+        # The new need is scored at once: never the replaced need's score and to-do list beside the new amount.
+        if await svc.keep_current(user["id"], business_id, rules.FUNDING, subject_id, user.get("email")):
+            return await svc.get_subject(user["id"], business_id, rules.FUNDING, subject_id, user.get("email"))
+        return made
+    return await _run(replace_and_check())
 
 
 @router.post("/businesses/{business_id}/funding-cases/{subject_id}/contradictions")

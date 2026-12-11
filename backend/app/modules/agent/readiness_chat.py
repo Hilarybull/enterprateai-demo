@@ -181,8 +181,14 @@ _FUNDING_REVIEW_FIELDS = {
 }
 
 
-def review_values(subject, item, topic, drafts):
-    """Only content belonging to this check; a review-type check is not proof content exists."""
+_CONFIRMED_FIGURES = {("funding", "C5.B"), ("launch", "C2.B")}
+
+
+def review_values(subject, item, topic, drafts, today=None):
+    """Only content belonging to this check; a review-type check is not proof content exists.
+    Nothing is offered for approval when approving it would change nothing (a forecast the owner already confirmed today),
+    or when a reviewer would be confirming figures that are not all entered yet (the owner, 11 Dec: Approve all "was still
+    returning fields", and accuracy comes first)."""
     from app.modules.readiness import engine
     section = item.get("section") or (item.get("tool") or {}).get("section")
     profile = subject.get("profile_definition") or {}
@@ -200,16 +206,24 @@ def review_values(subject, item, topic, drafts):
         paths = ["economics.price_per_unit", "economics.variable_cost_per_unit", "economics.fixed_costs_monthly"]
     if item.get("review") == "attestation":
         drafts = {}  # A reviewer confirms saved inputs, never an unapproved proposal.
+        if (topic, item.get("code")) in _CONFIRMED_FIGURES and any(engine.blank(engine.get(subject.get("data") or {}, path)) for path in paths):
+            return []  # Confirming break-even needs every figure it is worked out from.
     labels = {f["key"]: f.get("label") or f["key"] for s in profile.get("sections") or [] for f in s.get("fields") or []}
     values = []
     if item.get("review") == "forecast":
         if "forecast" in ((subject.get("data") or {}).get("rejected_drafts") or []) and not subject.get("forecast"):
             return []
-        forecast = (subject.get("forecast") or {}).get("data") or subject.get("forecast_draft") or {}
+        saved = (subject.get("forecast") or {}).get("data") or {}
+        review = saved.get("opening_cash_review") if isinstance(saved.get("opening_cash_review"), dict) else {}
+        cash_reviewed = (saved.get("opening_cash") is None or not saved.get("opening_cash_as_of")
+                         or (str(review.get("amount")) == str(saved.get("opening_cash")) and review.get("source_date") == saved.get("opening_cash_as_of")))
+        if today and saved.get("confirmed_at") and str(saved["confirmed_at"])[:10] >= str(today)[:10] and cash_reviewed:
+            return []  # Confirmed today, opening cash reviewed: approving again changes nothing. What remains is the detail the check names.
+        forecast = saved or subject.get("forecast_draft") or {}
         currency = forecast.get("currency") or (subject.get("data") or {}).get("currency") or ""
         for month in forecast.get("months") or []:
             if not engine.blank(month.get("receipts")) or not engine.blank(month.get("payments")):
-                values.append({"label": str(month.get("month") or "Month"), "value": f"Receipts: {currency} {month.get('receipts') if month.get('receipts') is not None else 'Not entered'}; Payments: {currency} {month.get('payments') if month.get('payments') is not None else 'Not entered'}", "draft": not bool(subject.get("forecast"))})
+                values.append({"label": str(month.get("month") or "Month"), "value": f"Receipts: {currency} {month.get('receipts') if month.get('receipts') is not None else 'Not entered'}; Payments: {currency} {month.get('payments') if month.get('payments') is not None else 'Not entered'}", "draft": not saved.get("confirmed_at")})
         return values
     if item.get("review") != "documents":
         for path in paths:
@@ -255,8 +269,13 @@ async def remaining_card(orch, user, business_id, topic, actions, cards, *, subj
     from app.modules.readiness import rules
     from app.modules.agent import research
     if subject is None:
-        subject = await service_for(orch).get_subject(user["id"], business_id,
-            rules.FUNDING if topic == "funding" else rules.LAUNCH, subject_id, user.get("email"))
+        kind = rules.FUNDING if topic == "funding" else rules.LAUNCH
+        # The list and score are those of the case as it is now: a case changed since its last check (a new need, saved
+        # answers, a newer checklist) is checked again first, never shown with the old need's score and items.
+        keep_current = getattr(service_for(orch), "keep_current", None)
+        if keep_current:
+            await keep_current(user["id"], business_id, kind, subject_id, user.get("email"))
+        subject = await service_for(orch).get_subject(user["id"], business_id, kind, subject_id, user.get("email"))
     attested = {code for section in (subject.get("profile_definition") or {}).get("sections") or [] for code in section.get("attest") or []}
     evidence_codes = {code for section in (subject.get("profile_definition") or {}).get("sections") or [] for code in section.get("evidence") or []}
     items = [{"title": str(item.get("title") or "")[:300], "detail": str(item.get("detail") or item.get("why") or item.get("description") or "")[:600],
@@ -269,8 +288,13 @@ async def remaining_card(orch, user, business_id, topic, actions, cards, *, subj
     pending = service_for(orch).drafts_now(subject.get("data") or {}, workspace)
     from app.modules.agent import readiness_policy
     policy = await readiness_policy.load() if orch else readiness_policy.DEFAULT
+    today = _today(orch, workspace)
     for item in items:
-        item["values"] = review_values(subject, item, topic, pending)
+        item["values"] = review_values(subject, item, topic, pending, today)
+        if item["review"] == "attestation" and (topic, item.get("code")) in _CONFIRMED_FIGURES and not item["values"]:
+            missing = _missing_figures(subject, topic)
+            if missing:
+                item["detail"] = f"Enter {missing} first. A reviewer can then confirm the break-even figures."
         if item["review"] == "forecast":
             forecast = (subject.get("forecast") or {}).get("data") or subject.get("forecast_draft") or {}
             item["forecast_table"] = {"currency": forecast.get("currency") or (subject.get("data") or {}).get("currency") or "GBP",
@@ -326,6 +350,26 @@ async def remaining_card(orch, user, business_id, topic, actions, cards, *, subj
     card["approval_token"] = approval_token(card)
     card["bulk_approved"] = (workspace.get("readiness_bulk_approvals") or {}).get(f"{topic}:{subject_id}") == card["approval_token"]
     return card
+
+
+def _today(orch, workspace):
+    """The business's own date, as the readiness service records confirmations."""
+    if not orch:
+        return None
+    try:
+        from app.modules.agent import business as bz
+        return bz.local_now(workspace or {}, orch.rt.clock()).date().isoformat()
+    except Exception:  # noqa: BLE001 - without a clock nothing is hidden
+        return None
+
+
+def _missing_figures(subject, topic):
+    from app.modules.readiness import engine
+    paths = (["economics.price", "economics.direct_cost", "economics.fixed_costs_monthly"] if topic == "funding"
+             else ["economics.price_per_unit", "economics.variable_cost_per_unit", "economics.fixed_costs_monthly"])
+    labels = {f["key"]: f.get("label") or f["key"] for s in (subject.get("profile_definition") or {}).get("sections") or [] for f in s.get("fields") or []}
+    gone = [str(labels.get(p) or p.split(".")[-1].replace("_", " ")).lower() for p in paths if engine.blank(engine.get(subject.get("data") or {}, p))]
+    return gone[0] if len(gone) == 1 else ", ".join(gone[:-1]) + " and " + gone[-1] if gone else ""
 
 
 def approval_token(card):
@@ -437,8 +481,9 @@ async def decide_item(orch, user, business_id, topic, case_id, code, revision, a
     attested = {c for section in profile.get("sections") or [] for c in section.get("attest") or []}
     evidence_codes = {c for section in profile.get("sections") or [] for c in section.get("evidence") or []}
     target = {**action, "review": "documents" if topic == "funding" and code in ("C8.A", "G4") else "forecast" if code in ("C3.A", "C3.B", "G3") else "attestation" if code in attested else "evidence" if code in evidence_codes else None}
-    pending = svc.drafts_now(subject.get("data") or {}, await orch.rt.business.load(business_id) or {})
-    values = review_values(subject, target, topic, pending)
+    workspace = await orch.rt.business.load(business_id) or {}
+    pending = svc.drafts_now(subject.get("data") or {}, workspace)
+    values = review_values(subject, target, topic, pending, _today(orch, workspace))
     if not values:
         raise Invalid({"item": "There is nothing to review yet. Fill this item first."})
     if target["review"] == "attestation":
