@@ -72,6 +72,7 @@ export function replyText(res) {
 }
 
 const replyPolls = new Map();
+const replyAcknowledgements = new Map();
 const replyKey = businessId => `ea:agent:pending-reply:${businessId}:${useAuthStore.getState().email || "me"}`;
 export function pendingAgentReply(businessId) {
   try { return JSON.parse(sessionStorage.getItem(replyKey(businessId)) || "null"); } catch { return null; }
@@ -98,8 +99,17 @@ function replyOwner(businessId) {
 export async function stopAgentReply(businessId) {
   const job = pendingAgentReply(businessId);
   if (!job?.request_id) throw new Error("The request is still starting. Please try Stop again in a moment.");
+  const checkOwner = replyOwner(businessId);
+  const storageKey = replyKey(businessId);
+  const acknowledging = replyAcknowledgements.get(job.request_id);
+  if (acknowledging) {
+    const acknowledgement = await acknowledging;
+    if (acknowledgement?.kind !== "pending_reply") return { state: "complete" };
+  }
+  checkOwner();
   const result = await apiRequest(`/businesses/${encodeURIComponent(businessId)}/agent/replies/by-request/${encodeURIComponent(job.request_id)}/stop`, "POST", {});
-  forgetReply(businessId, job, replyKey(businessId));
+  checkOwner();
+  if (!result?.state || result.state === "stopped") forgetReply(businessId, job, storageKey);
   return result;
 }
 export function resumeAgentReply(businessId, job = pendingAgentReply(businessId), { withContext = false, onPending } = {}) {
@@ -164,7 +174,7 @@ export function resumeAgentReply(businessId, job = pendingAgentReply(businessId)
       if (result?.state === "failed") {
         forgetReply(businessId, job, storageKey);
         const error = new Error(result.message || "The reply couldn't finish. Please review your request before retrying.");
-        error.code = "AGENT_REPLY_FAILED";
+        error.code = result.stopped ? "AGENT_REPLY_STOPPED" : "AGENT_REPLY_FAILED";
         error.replyJob = {...job};
         error.userMessage = result.user_message;
         error.chatId = result.chat_id;
@@ -230,7 +240,9 @@ export function submitAgentRequest({ businessId, text, capability, params, sourc
       }
     }
   };
-  const sent = acknowledge().then(result => {
+  const acknowledgement = acknowledge().finally(() => replyAcknowledgements.delete(recovery.request_id));
+  if (payload.defer_reply) replyAcknowledgements.set(recovery.request_id, acknowledgement);
+  const sent = acknowledgement.then(result => {
     checkOwner();
     if (result?.kind !== "pending_reply") {
       if (payload.defer_reply) forgetReply(businessId, recovery, storageKey);
@@ -465,13 +477,16 @@ export function offerFor(text, offers) {
 // conversations too"): the list, one, and saving the current one.
 export const listChats = (businessId) => apiRequest(`/businesses/${businessId}/agent/chats`, "GET");
 export const getChat = (businessId, id) => apiRequest(`/businesses/${businessId}/agent/chats/${id}`, "GET");
-// One save at a time per conversation, in the order made, each dated so an older one never lands over a newer one (the owner,
-// 30 Oct: the validation result posted, then gone after a visit to its page: a slow, retried older save had overwritten it)
+// Chat history shares one workspace row, so saves from this tab take turns across conversations.
 const saving = new Map();
 export function saveChat(businessId, id, messages) {
-  const key = `${businessId}:${id}`;
+  const key = conversationKey(businessId);
+  const checkOwner = replyOwner(businessId);
   const body = { messages, client_at: Date.now() };
-  const put = () => apiRequest(`/businesses/${businessId}/agent/chats/${id}`, "PUT", body);
+  const put = () => {
+    checkOwner();
+    return apiRequest(`/businesses/${businessId}/agent/chats/${id}`, "PUT", body);
+  };
   const next = (saving.get(key) || Promise.resolve()).catch(() => {}).then(() => put().catch(() => put()));      // tried once more if it fails
   saving.set(key, next);
   const clear = () => { if (saving.get(key) === next) saving.delete(key); };

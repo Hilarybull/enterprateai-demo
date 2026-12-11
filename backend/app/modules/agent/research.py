@@ -480,6 +480,12 @@ def paid_invoices(data: dict | None, today: date | None = None) -> list[tuple[di
     return [(i, _paid_on(i, today), bz.in_base(data or {}, i, bz.invoice_received(i)) or 0) for i in invs if bz.invoice_received(i) > 0]
 
 
+def received_sales(data: dict, today: date) -> list[tuple[dict, date, float]]:
+    from app.modules.agent import business as bz
+
+    return paid_invoices(data, today) + bz.paid_ledger_sales(data, today)
+
+
 def records_of(data: dict | None, today: date | None = None) -> list[tuple[str, Any, str]]:
     """Figures the business's own records give, each with where it came from: money received on invoices (sales a month
     and paying customers), money in less money out (cash now) and expenses paid (monthly fixed costs). Only what is on
@@ -489,7 +495,10 @@ def records_of(data: dict | None, today: date | None = None) -> list[tuple[str, 
     today = today or date.today()
     fin = data.get("financials") or {}
     sign = lambda n: money(n, task_currency(data))      # noqa: E731
-    paid = paid_invoices(data, today)
+    ledger = bz.paid_ledger_sales(data, today)
+    paid = paid_invoices(data, today) + ledger
+    source = "your recorded sales" if ledger else "your invoices"
+    paid_label = "sales" if ledger else ("invoice" if len(paid) == 1 else "invoices")
     out: list[tuple[str, Any, str]] = []
     if paid:
         since = today - timedelta(days=92)
@@ -511,21 +520,22 @@ def records_of(data: dict | None, today: date | None = None) -> list[tuple[str, 
             # Too little on record to say a month on its own (fewer than 3 months or 5 paid documents): said for what it
             # is, and the owner asked what a typical month brings in (the owner's QA, 21 Oct).
             out.append(("records_thin", {"count": len(paid), "since": first.isoformat(), "total": round(got, 2)},
-                        f"Based on {len(paid)} paid invoice{'s' if len(paid) != 1 else ''} from {_day_words(first)}"))
+                        f"Based on {len(paid)} paid {paid_label} from {_day_words(first)}"))
         else:
-            out.append(("monthly_sales", float(max(1, round(len(pool) / months))), f"From your invoices: {len(pool)} paid {when}"))
+            out.append(("monthly_sales", float(max(1, round(len(pool) / months))), f"From {source}: {len(pool)} paid {when}"))
             if got > 0:
-                out.append(("monthly_revenue", round(got / months), f"From your invoices: {sign(got)} received {when}, a month on average"))
+                out.append(("monthly_revenue", round(got / months), f"From {source}: {sign(got)} received {when}, a month on average"))
         # The price: what a sale brings in, on average (the catalogue's own price comes first, where there is one). From
         # fewer than 5 paid documents it is no price at all (one £49 sale is not what the business charges).
         if got > 0 and len(paid) >= 5:
-            out.append(("price", round(got / len(pool), 2), f"From your invoices: {sign(got)} received over {len(pool)} sale{'s' if len(pool) != 1 else ''} {when}, on average"))
+            out.append(("price", round(got / len(pool), 2), f"From {source}: {sign(got)} received over {len(pool)} sale{'s' if len(pool) != 1 else ''} {when}, on average"))
         who = {str(i.get("customer_name") or i.get("customer") or i.get("client_name") or i.get("customer_id") or "").strip().lower() for i, _d, _v in pool} - {""}
         if who:
             out.append(("evidence", f"{len(who)} paying customer{'s' if len(who) != 1 else ''}, {sign(sum(v for _i, _d, v in pool))} received {when}",
-                        "From your invoices"))
+                        f"From {source}"))
     spent = [e for e in fin.get("expenses") or [] if isinstance(e, dict) and not e.get("archived") and bz.status_of(e) in ("paid", "")]
-    cash_in = sum(v for _i, _d, v in paid)
+    cash_in = sum(v for _i, _d, v in paid) - sum(bz.in_base(data, sale, bz.money(sale.get("cost_of_sales"))) or 0
+                                                  for sale, _, _ in ledger)
     cash_out = sum(bz.money(e.get("price") or e.get("total_amount") or e.get("amount")) for e in spent)
     if (paid or spent) and cash_in - cash_out > 0:
         out.append(("cash_in_bank", round(cash_in - cash_out, 2), "From your records: money received less expenses paid"))

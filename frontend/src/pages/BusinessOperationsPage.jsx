@@ -2362,10 +2362,12 @@ export default function BusinessOperationsPage() {
     const threshold = Number(product.reorder_point) || 0;
     const onHand = Number(product.stock_quantity) || 0;
     const suggestedQty = Math.max(1, threshold * 2 - onHand);
-    const text = `Draft a purchase order for ${vendor?.name || "my preferred supplier"} for ${suggestedQty} ${product.name}. The supplier price is not saved yet, so ask me for the price. Save it for my review; do not send it.`;
-    submitAgentRequest({ businessId: workspaceId, capability: "new_purchase_order", text, sourceChannel: "text" })
-      .then(res => res.run ? navigate(`/agent/runs/${res.run.id}`) : alertDialog(res.message || "The Agent couldn't start the purchase order."))
-      .catch(error => alertDialog(agentErrorMessage(error, "The Agent couldn't start the purchase order.")));
+    const unitCost = Number(product.cost_of_sales ?? product.unit_cost);
+    const price = Number.isFinite(unitCost) && unitCost > 0
+      ? `The saved unit cost is ${wsCurrency} ${unitCost}. Confirm the supplier’s current price before using it.`
+      : "Ask me for the current supplier price.";
+    const text = `Draft a purchase order for ${suggestedQty} × ${product.name}${vendor ? ` from ${vendor.name}` : ""}. ${price} Keep it as a draft for review.`;
+    navigate(`/agent?chat=${encodeURIComponent(text)}`);
   }
 
   // Disputed / voided / cancelled / credited are recorded by the server (with reason and date),
@@ -3379,7 +3381,7 @@ export default function BusinessOperationsPage() {
                     Vendor: r.recipient_company_name || "—",
                     Items: Array.isArray(r.items) ? r.items.map(i => `${i.quantity || 1}× ${i.name}`).join(", ") : "—",
                     Message: r.status === "approved" && r.quote_ref
-                      ? <span className="text-emerald-600 dark:text-emerald-400 font-medium text-[11px]">Ref: {r.quote_ref}{r.quote_total != null ? ` · £${Number(r.quote_total).toLocaleString(undefined, {minimumFractionDigits:2,maximumFractionDigits:2})}` : ""}</span>
+                      ? <span className="text-emerald-600 dark:text-emerald-400 font-medium text-[11px]">Ref: {r.quote_ref}{r.quote_total != null ? ` · ${r.quote_currency ? formatCurrency(Number(r.quote_total), r.quote_currency) : Number(r.quote_total).toLocaleString(undefined, {minimumFractionDigits:2,maximumFractionDigits:2}) + " (currency not recorded)"}` : ""}</span>
                       : (r.message || "—"),
                     Status: <StatusPill status={r.status === "approved" ? "Quote Received" : r.status === "rejected" ? "Declined" : "Pending"} />,
                     Sent: fmtDate(r.created_at),
@@ -3442,8 +3444,10 @@ export default function BusinessOperationsPage() {
                     Deadline: r.deadline ? new Date(r.deadline).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—",
                     Status: <StatusPill status={r.status || "DRAFT"} />,
                     Action: <ActionMenu items={[
-                      ...(r.sourcing_kind === "RFQ" ? [] : [{ label: "Evaluate proposals", onClick: () => setEvaluationRequest({ request: r, workspaceId }) }]),
-                      { label: "View Proposals", onClick: () => setProcSub("Inbox") },
+                      ...(r.sourcing_kind === "RFQ"
+                        ? [{ label: "View supplier quote", onClick: () => setProcSub("Sent RFQs") }]
+                        : [{ label: "Evaluate proposals", onClick: () => setEvaluationRequest({ request: r, workspaceId }) },
+                           { label: "View Proposals", onClick: () => setProcSub("Inbox") }]),
                       { label: "View Request", onClick: () => setProcSub("Proposal Requests") },
                     ]} />,
                   }))}

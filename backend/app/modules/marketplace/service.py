@@ -918,6 +918,9 @@ async def _approve_rfq(
     profile = data.get("workspace_profile") or {}
     company_name = profile.get("company_name") or "Business"
 
+    from app.modules.agent.business import currency_of
+
+    currency = currency_of(data)
     quote = {
         "id": quote_id,
         "quotation_id": f"Q-{quote_id[:8].upper()}",
@@ -930,7 +933,8 @@ async def _approve_rfq(
         "quantity": sum(i["quantity"] for i in quote_items),
         "subtotal_amount": subtotal,
         "cost_of_sales": cos_total,
-        "total_amount": round(subtotal + cos_total, 2),
+        "total_amount": subtotal,
+        "currency": currency,
         "validity_days": validity_days,
         "status": "sent",
         "rfq_id": rfq_id,
@@ -953,8 +957,9 @@ async def _approve_rfq(
 
     # Notify the requester that their RFQ has been responded to with a quotation
     workspace_email = profile.get("email") or None
+    total_label = f"{currency} {quote['total_amount']:,.2f}"
     try:
-        pdf_bytes = _build_quotation_pdf(quote, company_name)
+        pdf_bytes = _build_quotation_pdf(quote, company_name, f"{currency} ")
         attachments = None
         if pdf_bytes:
             attachments = [{
@@ -963,14 +968,14 @@ async def _approve_rfq(
             }]
         await send_email_via_resend(kind="quote_sent",
             values={"customer_name": rfq.get("customer_name") or "there", "business_name": company_name, "reference": quote["quotation_id"],
-                    "total": f"\xa3{quote['total_amount']:,.2f}", "valid_days": validity_days},
+                    "total": total_label, "valid_days": validity_days},
             to_email=rfq["customer_email"],
             subject=f"Quotation received from {company_name}",
             text_content=(
                 f"Hi {rfq.get('customer_name', 'there')},\n\n"
                 f"{company_name} has responded to your request for quotation.\n\n"
                 f"Quotation Reference: {quote['quotation_id']}\n"
-                f"Total: \xa3{quote['total_amount']:,.2f}\n"
+                f"Total: {total_label}\n"
                 f"Valid for: {validity_days} days\n\n"
                 "Please find the quotation PDF attached to this email.\n"
             ),
@@ -982,7 +987,7 @@ async def _approve_rfq(
                 f"<p style=\"margin:0 0 20px;\">{escape(company_name)} has responded to your request for quotation.</p>"
                 "<table style=\"width:100%;border-collapse:collapse;margin-bottom:20px;\">"
                 f"<tr><td style=\"padding:6px 0;color:#475569;\">Reference</td><td style=\"padding:6px 0;font-weight:600;\">{escape(quote['quotation_id'])}</td></tr>"
-                f"<tr><td style=\"padding:6px 0;color:#475569;\">Total</td><td style=\"padding:6px 0;font-weight:600;\">\xa3{quote['total_amount']:,.2f}</td></tr>"
+                f"<tr><td style=\"padding:6px 0;color:#475569;\">Total</td><td style=\"padding:6px 0;font-weight:600;\">{escape(total_label)}</td></tr>"
                 f"<tr><td style=\"padding:6px 0;color:#475569;\">Valid for</td><td style=\"padding:6px 0;\">{validity_days} days</td></tr>"
                 "</table>"
                 "<p>Please find the quotation PDF attached to this email. You can also log in to your account to review it.</p>"
@@ -1011,6 +1016,7 @@ async def _approve_rfq(
                         r["quote_id"] = quote_id
                         r["quote_ref"] = quote["quotation_id"]
                         r["quote_total"] = quote["total_amount"]
+                        r["quote_currency"] = currency
                         r["approved_at"] = now
                         updated = True
                         break

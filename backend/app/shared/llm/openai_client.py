@@ -12,7 +12,7 @@ import httpx
 from app.core.config import get_settings
 from app.shared.llm.usage import record_ai_usage
 
-_NO_TEMPERATURE: set[str] = set()      # Claude models that refused a temperature in this process
+_NO_TEMPERATURE: set[str] = {"claude-opus-5-5"}  # Known incompatible models and models that reject temperature at runtime
 
 logger = logging.getLogger(__name__)
 

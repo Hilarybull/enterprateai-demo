@@ -75,6 +75,18 @@ async def current(orch, user_id: str, business_id: str, kind: str, email: str | 
     except Exception:      # noqa: BLE001 - no readiness module or no access: unavailable
         logger.info("no readiness summary for %s", business_id, exc_info=True)
         return None
+    pick = picks.get(kind) or {}
+    sid = pick.get("case_id") or pick.get("initiative_id")
+    if pick.get("freshness") == "stale" and sid and (not subject_id or str(sid) == str(subject_id)):
+        # The Agent never quotes a score from before the case changed (a new need, saved answers, a newer checklist): the
+        # case is checked again first, the same free check as "Run the check again".
+        try:
+            from app.modules.readiness import rules
+            svc = service_for(orch)
+            if await svc.keep_current(user_id, business_id, rules.FUNDING if kind == "funding" else rules.LAUNCH, str(sid), email):
+                picks = await svc.dashboard_summaries(business_id, await orch.rt.business.load(business_id), actor, orch.rt.clock())
+        except Exception:      # noqa: BLE001 - the result as saved, marked out of date, still stands
+            logger.info("readiness check again failed for %s", business_id, exc_info=True)
     out = contract_of(picks.get(kind), kind)
     if out and subject_id and (out.get("case_id") or out.get("initiative_id")) not in (None, subject_id):
         return None      # the current one is another launch: this result is shown as it is, never with another's score

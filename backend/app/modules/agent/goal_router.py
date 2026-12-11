@@ -1317,6 +1317,43 @@ class DraftDecisionIn(BaseModel):
     decision: str = Field(..., pattern="^(accept|reject)$")
 
 
+class IdeaDraftInputsIn(BaseModel):
+    fields: dict[str, dict] | None = None
+
+
+@router.post("/businesses/{business_id}/agent-drafts/{draft_id}/idea-inputs")
+async def review_idea_inputs(business_id: str, draft_id: str, body: IdeaDraftInputsIn, user=Depends(get_current_user)):
+    """Propose missing validation inputs, or adopt the fields the owner reviewed."""
+    from app.modules.agent import research, validation_fill
+    await _business_for(user, business_id)
+    business = get_orchestrator().rt.business
+
+    def entry(data):
+        draft = next((item for item in data.get("agent_drafts") or [] if item.get("id") == draft_id
+                      and item.get("kind") == "idea_validation" and item.get("status") in ("pending", "accepted")), None)
+        saved = next((item for item in data.get("validation_history") or []
+                      if draft and item.get("id") == draft.get("ref")), None)
+        if not saved or not isinstance(saved.get("payload"), dict):
+            raise HTTPException(status_code=404, detail="The saved validation inputs could not be found.")
+        return saved
+
+    if body.fields is None:
+        saved = entry(await business.load(business_id) or {})
+        form = saved.get("reviewed_payload") or saved["payload"]
+        proposals, paths = await validation_fill.fill(research._default_llm(user["id"]), form, {"name": saved.get("title")})
+        return {"suggestions": [{"step": step, "field": field, "value": proposals[step][field]}
+                                for step, field in (path.split(".", 1) for path in paths)]}
+
+    def adopt(data):
+        saved = entry(data)
+        form, paths = validation_fill.take(saved.get("reviewed_payload") or saved["payload"], body.fields)
+        if paths:
+            saved["reviewed_payload"] = form
+        return {"adopted": paths}
+
+    return await business.mutate(business_id, adopt)
+
+
 @router.post("/businesses/{business_id}/agent-drafts/{draft_id}/decide")
 async def decide_draft(business_id: str, draft_id: str, body: DraftDecisionIn, user=Depends(get_current_user)):
     """[Accept] or [Reject] in the draft's header: the draft leaves Needs Approval, and the task that made it reads Done."""

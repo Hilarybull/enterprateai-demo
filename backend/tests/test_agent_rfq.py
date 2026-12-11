@@ -399,3 +399,17 @@ def test_a_task_that_cant_start_never_fails_the_buyers_request(market):
 
 def test_a_marketplace_request_cant_be_claimed_as_a_channel_by_a_signed_in_user():
     assert "marketplace_rfq" not in agent_router.USER_CHANNELS
+
+
+def test_manual_rfq_quote_uses_supplier_currency_and_excludes_internal_cost(market):
+    market.env.businesses["A"]["data"].setdefault("settings", {})["currency"] = "NGN"
+    rfq = market.request()
+    result = run(mkt.approve_rfq(
+        user_id=OWNER, workspace_id="A", rfq_id=rfq["id"],
+        item_prices=[{"product_name": "Strategy Workshop", "unit_price": 1400, "unit_cost_of_sales": 500}],
+    ))
+
+    assert result["quote"]["currency"] == "NGN"
+    assert result["quote"]["cost_of_sales"] == 1000
+    assert result["quote"]["total_amount"] == 2800
+    assert market.emails[-1]["values"]["total"] == "NGN 2,800.00"

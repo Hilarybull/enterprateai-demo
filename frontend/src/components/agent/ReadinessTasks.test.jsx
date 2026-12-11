@@ -25,6 +25,17 @@ test("funding alternatives use a readable name and keep the case id out of chat 
   expect(screen.getByRole("button",{name:"Try a smaller funding amount"})).toBeTruthy();
 });
 
+test.each([[[]], [[{ title: "Working capital loan", url: "https://lender.example.test/loan" }]]])(
+  "funding options offer readiness help for the exact case (%j)", async (options) => {
+    const send = vi.fn();
+    render(<FundingOptions item={{case_id: "case-7", case_title: "Stock loan", options}} onSend={send}/>);
+    await click("Improve funding readiness");
+    expect(send).toHaveBeenCalledWith("Show me what to improve for Stock loan.", {
+      readinessList: {topic: "funding", caseId: "case-7"}
+    });
+  }
+);
+
 test.each([8,49,50,75])("funding preparation requires at least 50 percent: %s", async score => {
   apiRequestCached.mockResolvedValue({});
   const send=vi.fn();

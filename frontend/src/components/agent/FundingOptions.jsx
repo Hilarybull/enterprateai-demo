@@ -24,5 +24,10 @@ export default function FundingOptions({ item, onSend, busy }) {
       {option.site && <p className="break-words text-xs text-slate-500">Source: {option.site}</p>}
       {/^https?:\/\//i.test(option.url || "") && <a href={option.url} target="_blank" rel="noopener noreferrer" className="mt-auto inline-flex min-h-11 items-center justify-center rounded-lg bg-brand-600 px-3 py-2 text-center text-sm font-semibold text-white">View funding source ↗</a>}
     </article>)}</div>
+    {onSend && item.case_id && <div className="space-y-2 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm text-slate-700">
+      <p>Work through the missing evidence and draft what you can before applying.</p>
+      <ActionButton type="button" disabled={busy} className="min-h-11 rounded-lg border border-blue-200 bg-white px-3 py-2 font-medium text-blue-700"
+        onClick={() => onSend(`Show me what to improve for ${caseName}.`, { readinessList: { topic: "funding", caseId: item.case_id } })}>Improve funding readiness</ActionButton>
+    </div>}
   </section>;
 }

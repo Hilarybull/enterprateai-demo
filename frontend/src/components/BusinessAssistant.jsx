@@ -12,7 +12,7 @@ import ReadinessProgress from "./agent/ReadinessProgress";
 import ThinkingProgress from "./agent/ThinkingProgress";
 import Markdown from "./agent/Markdown";
 import ReadinessTasks from "./agent/ReadinessTasks";
-import {relatedServices} from "../lib/readinessApprovalReply";
+import {servicePrompts, workflowServicePrompts} from "../lib/readinessApprovalReply";
 import FundingOptions from "./agent/FundingOptions";
 import { pendingAgentReply, progressText, resumeAgentReply, stopAgentReply } from "../lib/agent";
 import { PostponeChoice, PreviewCard, SLOW, ScenarioCard, SegmentsCard, chatActions, said as sayDone } from "./agent/ChatActions";
@@ -67,6 +67,7 @@ function toMessage(routed, businessId) {
     if (!many) message.links = (run.outcome?.links || []).filter((l) => l.to).map((l) => ({ label: l.label, to: l.to }));
     const cards = many ? [] : run.review ? [{type:"preview",item:{...run.review,open:true}}] : draftCards(message.links, run.outcome?.plan?.title || run.title);
     if (cards.length) { message.cards = cards; message.link = null; message.links = []; }
+    if (run.status === "succeeded") message.prompts = workflowServicePrompts(run);
   } else if (routed.kind === "remember") {
     message.remember = routed.can_save ? { fact: routed.fact, businessId } : null;      // nothing is remembered until the owner says so
   } else if (routed.kind === "needs_input") {
@@ -93,8 +94,7 @@ function toMessage(routed, businessId) {
       !/\b(?:searching|working on|started|couldn't load|try again|failed)\b/i.test(message.content) &&
       !(message.cards || []).some(card=>["progress","choose","idea_form","idea_inputs","preview"].includes(card.type)) &&
       /\b(?:gap|gaps|risk|missing|unfinished|traction|next step|no sales|estimated)\b/i.test(message.content)) {
-    const related=relatedServices(message.content);
-    message.prompts=related.map(([,label,,prompt])=>({label,prompt}));
+    message.prompts = servicePrompts(message.content);
   }
   return message;
 }
@@ -189,9 +189,16 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     setStopping(true);
     try {
       const result = await stopAgentReply(bizId);
-      replyEpoch.current += 1; setLoading(false);
+      if (result.state === "complete" || result.state === "failed") return;
+      replyEpoch.current += 1;
+      setLoading(false);
       push({ role: "assistant", content: result.message });
-    } catch (error) { push({ role: "assistant", content: error.message || "Could not stop yet. Please try again." }); }
+    } catch (error) {
+      if (error.code === "AGENT_REPLY_CONTEXT_CHANGED") return;
+      push({ role: "assistant", content: error.status === 404
+        ? "I couldn't confirm that the reply stopped. Check your tasks for any work that already finished."
+        : agentErrorMessage(error, "I couldn't stop the reply just now. Try Stop again.") });
+    }
     finally { setStopping(false); }
   }
   const [input, setInput] = useState("");
@@ -225,6 +232,12 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       return;
     }
     const confirmation = { role: "assistant", at: new Date().toISOString(), content: message };
+    if (result?.run?.status === "succeeded") {
+      confirmation.prompts = workflowServicePrompts(result.run);
+    } else if (result?.draft?.status === "accepted") {
+      const workflow = { business_plan: "business_plan_draft", sales_letter: "sales_letter_draft", idea_validation: "idea_validation" }[result.draft.kind];
+      confirmation.prompts = workflowServicePrompts({ workflow_key: workflow });
+    }
     const inSameChat = () => thread.current.chatId === chatId && thread.current.bizId === bizId;
     const current = inSameChat() ? thread.current : { bizId, chatId, messages };
     if (inSameChat()) clearTimeout(chatSaveTimer.current);
@@ -354,7 +367,8 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       setMessages((prev) => {
         const message = { role:"assistant",at:new Date().toISOString(),content:[reply.text,reply.next].filter(Boolean).join(" "),
           ...(cards.length ? {cards,link:null,links:[]} : {link:reply.runId ? `/agent/runs/${reply.runId}` : null,links}),
-          ...(reply.runId ? {follow:{run_id:reply.runId,done:true}} : {})};
+          ...(reply.runId ? {follow:{run_id:reply.runId,done:true}} : {}),
+          prompts: workflowServicePrompts(reply.completedRun)};
         const at = prev.findIndex(item => item.follow?.run_id === reply.runId && !item.follow.done);
         return at < 0 ? [...prev,message] : prev.map((item,index) => index === at ? message : item);
       });
@@ -760,7 +774,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       await deliver(snapshot.result, businessId, snapshot.user_message, snapshot.chat_id || chatId);
     }
     catch (error) {
-      if (!stillHere() || error.code === "AGENT_REPLY_CONTEXT_CHANGED") return;
+      if (!stillHere() || ["AGENT_REPLY_CONTEXT_CHANGED", "AGENT_REPLY_STOPPED"].includes(error.code)) return;
       try { await showRequest({ chat_id: error.chatId, user_message: error.userMessage }); } catch { /* keep the current chat intact */ }
       if (!stillHere()) return;
       setMessages(previous => [...previous, { role: "assistant", content: error.message,
@@ -1055,7 +1069,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight, behavior: "smooth" });
       });
     } catch (error) {
-      if (epoch !== replyEpoch.current || gone.current || useWorkspaceStore.getState().workspaceId !== agentBusinessId || error.code === "AGENT_REPLY_CONTEXT_CHANGED") return;
+      if (epoch !== replyEpoch.current || gone.current || useWorkspaceStore.getState().workspaceId !== agentBusinessId || ["AGENT_REPLY_CONTEXT_CHANGED", "AGENT_REPLY_STOPPED"].includes(error.code)) return;
       setMessages((prev) => [...prev, { role: "assistant", content: error.code === "AGENT_REPLY_PENDING" || error.code === "AGENT_REPLY_FAILED" ? error.message : agentErrorMessage(error, "I couldn't do that right now. Nothing was changed; please try again."),
         replyJob:error.replyJob, recoverReply:error.code === "AGENT_REPLY_PENDING" || Boolean(error.replyJob),
         retryText: error.code === "AGENT_REPLY_FAILED" ? error.userMessage || question : null }]);
@@ -1143,7 +1157,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     if (c.type === "score_change") return <div key={key} data-readiness-card="score-change" className="w-fit rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">Readiness score: {c.before}/100 → {c.after}/100</div>;
     if (c.type === "risk" && risk) return <RiskCard key={key} risk={risk} onScenario={runScenario} onSegments={() => push(mine("Find new customer segments"), { role: "assistant", at: new Date().toISOString(), content: "I can research new customer segments for you.", cards: [{ type: "segments" }] })} />;
     if (c.type === "scenario") return <ScenarioCard key={key} card={c} />;
-    if (c.type === "preview") return <PreviewCard key={key} businessId={bizId} item={c.item} preview={c.preview} go={go} onEdit={startEdit} onDone={recordApproval}
+    if (c.type === "preview") return <PreviewCard key={key} businessId={bizId} item={c.item} preview={c.preview} go={go} onEdit={startEdit} onDone={recordApproval} busy={loading}
       onConvert={(name) => send(`Convert the accepted quotation ${name || ""} to an invoice`.replace(/\s+/g, " ").trim())} />;
     if (c.type === "segments") return <SegmentsCard key={key} businessId={bizId} onDone={(m) => push({ role: "assistant", at: new Date().toISOString(), content: m })} onChanges={() => { setInput("For the customer segments, please change "); }} />;
     if (c.type === "work" && work.length) return <WorkCard key={key} work={work} go={go} />;
@@ -1154,7 +1168,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   const answered = shown.length > 0 && shown[shown.length - 1] !== last;
   // Filter against the draft and keep generic starters out of an active conversation.
   const chips = composerSuggestions({last, answered, hasUser:shown.some(m => m.role === "user"), draft:input,
-    blocked:loading || working, starters:STARTER_PROMPTS.map(q => ({label:q,prompt:q}))});
+    blocked:loading || working, starters:STARTER_PROMPTS.map(q => ({label:q,prompt:q}))}).filter(prompt => !prompt.reason);
   return (
     <section aria-label="Agent chat" data-agent-chat className="flex h-full min-h-0 min-w-0 flex-col rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       {tenderPanel && <Modal wide title="Public tenders" subtitle="Your place in the conversation is saved." onClose={()=>setTenderPanel(null)}>
@@ -1248,11 +1262,19 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
               </div>
             </div>
             {cardsToShow(shown, index).length > 0 && <div className="space-y-3" data-chat-cards>{cardsToShow(shown, index).map((c, j) => <div key={j} className="min-w-0 sm:pl-[3.25rem]">{card(c, j, shown[index].cards || [])}</div>)}</div>}
+            {message.prompts?.some(prompt => prompt.reason) && <section aria-label="Related actions" className="flex max-w-2xl flex-wrap gap-2 sm:ml-[3.25rem]">
+              {message.prompts.filter(prompt => prompt.reason).map(prompt => <button key={prompt.label} type="button" aria-label={prompt.label}
+                disabled={loading || working || !!editing} onClick={() => void send(prompt.prompt)}
+                className="min-h-11 min-w-0 max-w-full rounded-xl border border-brand-200 bg-white px-3 py-2 text-left text-sm text-slate-700 disabled:opacity-50">
+                <span className="block font-semibold text-brand-700">{prompt.label}</span>
+                <span className="block break-words">{prompt.reason}</span>
+              </button>)}
+            </section>}
           </div>
         )))}
         {loading || working ? (
           <div className="flex min-w-0 items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-50"><Spark /></span>
-            <div className="min-w-0 flex-1 pt-1"><ThinkingProgress label={working && !loading ? "Working on it…" : "Thinking…"} detail={progress || undefined} /></div></div>
+            <div className="min-w-0 flex-1 pt-1"><ThinkingProgress label={stopping ? "Stopping…" : working && !loading ? "Working on it…" : "Thinking…"} detail={progress || undefined} /></div></div>
         ) : null}
         {flow.element}
       </div>

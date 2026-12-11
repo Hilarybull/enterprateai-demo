@@ -878,3 +878,36 @@ it("shows a Stop response control and stops the accepted reply", async () => {
   await act(async () => resolvePoll(new Response(JSON.stringify({state:"failed",message:"Stopped at your request."}),{status:200})));
   expect(screen.queryByText("Stopped at your request.")).toBeNull();
 });
+
+
+it("waits for the reply to be accepted when Stop is clicked immediately", async () => {
+  const normalFetch = globalThis.fetch;
+  let acceptReply;
+  let stopped = false;
+  const stopRequest = vi.fn(() => {
+    stopped = true;
+    return new Response(JSON.stringify({state:"stopped",message:"Stopped. Any changes already completed are kept."}), {status:200});
+  });
+  globalThis.fetch = vi.fn(async (url, init = {}) => {
+    const path = String(url);
+    if (path.endsWith("/agent/requests")) return new Promise(resolve => { acceptReply = resolve; });
+    if (path.endsWith("/stop")) return stopRequest();
+    if (path.endsWith("/agent/replies/job")) {
+      return new Response(JSON.stringify(stopped
+        ? {state:"failed",stopped:true,message:"Stopped at your request."} : {state:"pending"}), {status:200});
+    }
+    return normalFetch(url, init);
+  });
+
+  await open();
+  fireEvent.change(screen.getByLabelText("Message"), {target:{value:"Validate my idea"}});
+  fireEvent.click(screen.getByRole("button", {name:"Send"}));
+  await waitFor(() => expect(acceptReply).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", {name:"Stop response"}));
+  expect(stopRequest).not.toHaveBeenCalled();
+
+  await act(async () => acceptReply(new Response(JSON.stringify({kind:"pending_reply",job_id:"job"}), {status:200})));
+  expect(await screen.findByText("Stopped. Any changes already completed are kept.")).toBeTruthy();
+  expect(stopRequest).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/HTTP 404|Stopped at your request/)).toBeNull();
+});

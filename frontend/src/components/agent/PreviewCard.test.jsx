@@ -41,3 +41,34 @@ it("refreshes an open draft after an edit elsewhere in the chat",async()=>{
  fireEvent.click(screen.getByRole("button",{name:"Approve & send",exact:true}));
  await waitFor(()=>expect(approveAction).toHaveBeenCalledWith("run","edited-again"));
 });
+
+it("reopens an accepted validation without duplicate actions or repeat approval", async () => {
+  apiRequest.mockResolvedValue({found: true, accepted: true, kind: "idea_validation",
+    title: "Bicycle repairs", text: "Score: 43/100", draft_id: "idea-draft"});
+  render(<PreviewCard businessId="business" item={{draft_id: "idea-draft", title: "Bicycle repairs"}}/>);
+  fireEvent.click(screen.getByRole("button", {name: "Show it again"}));
+  await screen.findByText("Score: 43/100");
+  expect(screen.queryByRole("button", {name: "Approve", exact: true})).toBeNull();
+  for (const name of ["Help me improve my score", "Review what to update", "Open form inputs"]) {
+    expect(screen.queryByRole("button", {name})).toBeNull();
+  }
+});
+
+it("saves only the idea form suggestions the user selects", async () => {
+  apiRequest.mockResolvedValueOnce({found: true, accepted: true, kind: "idea_validation", form_available: true,
+    title: "Bicycle repairs", text: "Score: 43/100", draft_id: "idea-draft"});
+  apiRequest.mockResolvedValueOnce({suggestions: [
+    {step: "step3", field: "beachhead_segment", value: "Rail commuters"},
+    {step: "step4", field: "switching_barriers", value: "Hard to change repair shops"},
+  ]});
+  apiRequest.mockResolvedValueOnce({adopted: ["step3.beachhead_segment"]});
+  render(<PreviewCard businessId="business" item={{draft_id: "idea-draft", title: "Bicycle repairs"}}/>);
+  fireEvent.click(screen.getByRole("button", {name: "Show it again"}));
+  fireEvent.click(await screen.findByRole("button", {name: "Suggest missing form inputs"}));
+  fireEvent.click(await screen.findByRole("checkbox", {name: /Switching barriers/}));
+  fireEvent.click(screen.getByRole("button", {name: "Adopt selected inputs"}));
+  await screen.findByText("Your selected inputs are saved. Open the form to review them before your next validation.");
+  expect(apiRequest).toHaveBeenLastCalledWith("/businesses/business/agent-drafts/idea-draft/idea-inputs", "POST", {
+    fields: {step3: {beachhead_segment: "Rail commuters"}},
+  });
+});

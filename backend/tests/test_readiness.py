@@ -325,20 +325,29 @@ def test_at15_a_funding_scenario_overwrites_nothing():
         run(svc.scenario(OWNER, "A", F, cid, {"amount": "-5"}))
 
 
+@pytest.mark.parametrize("kind", [F, L])
+def test_ready_at_70_requires_sufficient_evidence_and_no_failed_gate(kind):
+    profile = rules.get_profile(rules.CURRENT[kind])
+    assert engine.classify(profile, [{"score": 69, "weight": 100}], [])["classification"] == "conditionally_ready"
+    assert engine.classify(profile, [{"score": 70, "weight": 100}], [])["classification"] == "ready"
+    assert engine.classify(profile, [{"score": 70, "weight": 100}], [{"state": engine.FAILED}])["classification"] == "not_ready"
+    assert engine.display_score(69.9) == 69
+
+
 def test_at16_a_new_profile_version_keeps_history_reproducible_and_labels_the_comparison(monkeypatch):
     env = Env()
     svc, cid = funding_case(env)
     old = assess(svc, cid)
     v2 = copy.deepcopy(rules.FUNDING_EQUITY_V2)
-    v2["version"] = "0.3"
+    v2["version"] = "0.4"
     v2["thresholds"] = {"conditionally_ready": 60, "ready": 101 - 1}
     monkeypatch.setitem(rules.PROFILES, rules.profile_key(v2), v2)
     monkeypatch.setitem(rules.CURRENT, F, rules.profile_key(v2))
     assert run(svc.get_subject(OWNER, "A", F, cid))["summary"]["freshness"] == "stale"                     # a newer checklist exists
     new = assess(svc, cid)
-    assert new["profile"].endswith("@0.3") and old["profile"].endswith("@0.2")
+    assert new["profile"].endswith("@0.4") and old["profile"].endswith("@0.3")
     history = run(svc.history(OWNER, "A", F, cid))
-    assert [h["profile"][-3:] for h in history] == ["0.3", "0.2"]
+    assert [h["profile"][-3:] for h in history] == ["0.4", "0.3"]
     assert history[0]["comparable"] is False and "a new version of the checklist" in history[0]["changed_because"]
     kept = run(svc.get_assessment(OWNER, "A", F, cid, old["id"]))
     assert kept["result"] == old["result"]                                                                 # the old result is untouched
@@ -1036,7 +1045,7 @@ def test_the_api_covers_the_journey_and_maps_errors(http):
     assert client.get(f"/businesses/A/funding-cases/not-a-uuid").status_code == 404
     assert client.post(f"/businesses/A/launch-initiatives/{cid}/decisions", json={"decision": "proceed"}).status_code == 404      # a case is not a launch
     profiles = client.get("/readiness/profiles").json()
-    assert profiles["funding"]["current"]["key"] == "funding.equity.uk_service_software@0.2" and [u["route"] for u in profiles["funding"]["unavailable"]] == ["debt", "grant"]
+    assert profiles["funding"]["current"]["key"] == "funding.equity.uk_service_software@0.3" and [u["route"] for u in profiles["funding"]["unavailable"]] == ["debt", "grant"]
     who.update({"id": OUTSIDER, "email": OUTSIDER})
     for path in (f"/businesses/A/funding-cases/{cid}", "/businesses/A/funding-cases", "/businesses/A/evidence", f"/businesses/A/funding-cases/{cid}/assessments"):
         assert client.get(path).status_code == 404, path
@@ -1237,11 +1246,11 @@ def test_f7_drafts_name_the_checklist_by_title_and_version():
     assess(svc, cid)
     for kind in ("executive_summary", "pitch_outline", "readiness_report"):
         doc = run(svc.generate_material(OWNER, "A", F, cid, kind))
-        assert doc["body"].rstrip().endswith("using the checklist Equity preparation, version 0.2. Figures are as they were on that date."), kind
+        assert doc["body"].rstrip().endswith("using the checklist Equity preparation, version 0.3. Figures are as they were on that date."), kind
         assert "funding.equity.uk_service_software" not in doc["body"] and "@0.1" not in doc["body"]
     _, lid = launch(env)
     assess(svc, lid, L)
-    assert "using the checklist Commercial service launch, version 0.2." in run(svc.generate_material(OWNER, "A", L, lid, "launch_checklist"))["body"]
+    assert "using the checklist Commercial service launch, version 0.3." in run(svc.generate_material(OWNER, "A", L, lid, "launch_checklist"))["body"]
 
 
 # ══ QA round 3 ════════════════════════════════════════════════════════════════

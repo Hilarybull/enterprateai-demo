@@ -281,6 +281,7 @@ class SupabaseBusiness(Business):
 
     async def mutate(self, business_id, fn):
         import anyio
+        import time
         from app.core.supabase import _forget_reads, _with_client
 
         # On a connection that is already open: building a new client for every save cost
@@ -298,11 +299,15 @@ class SupabaseBusiness(Business):
                     # The profile is master data: a change here gets a new revision, so a page holding an older copy can
                     # never save that copy back over it (sb_update keeps the newer revision).
                     data["workspace_profile_updated_at"] = datetime.now(timezone.utc).isoformat()
+                if data == (current.get("data") or {}):
+                    return result
                 q = client.table("workspaces").update({"data": data, "updated_at": datetime.now(timezone.utc).isoformat()}).eq("id", business_id)
                 if current.get("updated_at"):
                     q = q.eq("updated_at", current["updated_at"])
                 if q.execute().data:
                     return result
+                if _attempt < 5:
+                    time.sleep(0.025 * (2 ** _attempt))
             raise RuntimeError("Business record changed repeatedly while saving; please retry.")
 
         try:
@@ -752,6 +757,31 @@ def next_reference(prefix: str, records: list[dict], now: datetime) -> str:
 
 # ── Deterministic engine results used by Agent + dashboard ────────────────────
 
+def ledger_sales(data: dict) -> list[dict]:
+    return [
+        sale for sale in (data.get("financials") or {}).get("sales_ledger") or []
+        if isinstance(sale, dict) and not sale.get("archived")
+        and status_of(sale) not in {"draft", "void", "voided", "cancelled", "canceled", "rejected", "deleted"}
+    ]
+
+
+def ledger_sale_paid(sale: dict) -> bool:
+    return sale.get("paid") is True or status_of(sale) == "paid"
+
+
+def paid_ledger_sales(data: dict, today: date) -> list[tuple[dict, date, float]]:
+    paid = []
+    for sale in ledger_sales(data):
+        sold_on = parse_day(sale.get("date") or sale.get("recorded_at"))
+        paid_on = parse_day(sale.get("paid_at")) or sold_on
+        if not sold_on or sold_on > today or not paid_on or paid_on > today or not ledger_sale_paid(sale):
+            continue
+        amount = in_base(data, sale, money(sale.get("total")))
+        if amount is not None:
+            paid.append((sale, paid_on, amount))
+    return paid
+
+
 def revenue_by_customer(data: dict, since: date | None = None) -> dict[str, float]:
     out: dict[str, float] = {}
     for inv in (data.get("financials") or {}).get("invoices") or []:
@@ -764,11 +794,15 @@ def revenue_by_customer(data: dict, since: date | None = None) -> dict[str, floa
         v = in_base(data, inv, invoice_total(inv))      # in the workspace currency; a document with no rate yet is left out
         if v is not None:
             out[name] = money(out.get(name, 0) + v)
+    for sale, paid_on, amount in paid_ledger_sales(data, date.max):
+        name = str(sale.get("customer_name") or "").strip()
+        if name and name.casefold() != "walk-in customer" and (not since or paid_on >= since):
+            out[name] = money(out.get(name, 0) + amount)
     return out
 
 
 def concentration(data: dict, alert_pct: float) -> dict[str, Any]:
-    """Client concentration from authoritative invoices."""
+    """Client concentration from invoices and named paid ledger sales."""
     by = revenue_by_customer(data)
     total = sum(by.values())
     ranked = sorted(by.items(), key=lambda kv: kv[1], reverse=True)
@@ -804,6 +838,9 @@ def cash_position(data: dict, today: date) -> dict[str, Any]:
         if invoice_received(i) > 0 and status_of(i) not in {"draft", "void", "voided", "cancelled", "canceled"}:
             total = invoice_total(i)
             cos += (in_base(data, i, unbilled_cost_of_sales(i, exps)) or 0) * (invoice_received(i) / total if total else 1)
+    ledger = paid_ledger_sales(data, today)
+    cash_in += sum(amount for _, _, amount in ledger)
+    cos += sum(in_base(data, sale, money(sale.get("cost_of_sales"))) or 0 for sale, _, _ in ledger)
     cash = money(cash_in - cash_out - cos)
     # Burn = average monthly paid expenses over the last 3 months with any activity.
     since = today - timedelta(days=92)
@@ -813,7 +850,7 @@ def cash_position(data: dict, today: date) -> dict[str, Any]:
     runway = round(cash / burn, 1) if burn > 0 and cash > 0 else None
     # `recorded`: whether any money in or out is on record at all. Without it, 0 is not a cash position (QA P2-5).
     paid_in = any(invoice_received(i) > 0 for i in invs)
-    return {"cash": cash, "monthly_burn": burn, "runway_months": runway, "recorded": bool(paid_in or paid_exps)}
+    return {"cash": cash, "monthly_burn": burn, "runway_months": runway, "recorded": bool(paid_in or paid_exps or ledger)}
 
 
 def simulate(data: dict, scenario: str, params: dict, today: date) -> dict[str, Any]:

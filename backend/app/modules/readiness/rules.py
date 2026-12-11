@@ -337,11 +337,14 @@ for _profile, _covers in ((FUNDING_EQUITY_V1, {"G1": "C1.A", "G2": "C2.A", "G3":
 
 # 0.2 (22 Oct 2026, a product decision): ready is 75 or above, not 80. Everything else is as in 0.1. Results made under 0.1
 # keep 0.1 and its classification; the next check of each case uses 0.2 (an older version marks a result out of date).
-READY_CHANGE_NOTE = "Checklist updated: ready is now 75+"
+READY_CHANGE_NOTE = "Checklist updated: ready now starts at 70/100"
 FUNDING_EQUITY_V2 = {**FUNDING_EQUITY_V1, "version": "0.2", "thresholds": {"conditionally_ready": 60, "ready": 75}}
 LAUNCH_COMMERCIAL_V2 = {**LAUNCH_COMMERCIAL_V1, "version": "0.2", "thresholds": {"conditionally_ready": 60, "ready": 75}}
-PROFILES: dict[str, dict] = {f"{p['id']}@{p['version']}": p for p in (FUNDING_EQUITY_V1, LAUNCH_COMMERCIAL_V1, FUNDING_EQUITY_V2, LAUNCH_COMMERCIAL_V2)}
-CURRENT = {FUNDING: f"{FUNDING_EQUITY_V2['id']}@{FUNDING_EQUITY_V2['version']}", LAUNCH: f"{LAUNCH_COMMERCIAL_V2['id']}@{LAUNCH_COMMERCIAL_V2['version']}"}
+FUNDING_EQUITY_V3 = {**FUNDING_EQUITY_V2, "version": "0.3", "thresholds": {"conditionally_ready": 60, "ready": 70}}
+LAUNCH_COMMERCIAL_V3 = {**LAUNCH_COMMERCIAL_V2, "version": "0.3", "thresholds": {"conditionally_ready": 60, "ready": 70}}
+PROFILES: dict[str, dict] = {f"{p['id']}@{p['version']}": p for p in (
+    FUNDING_EQUITY_V1, LAUNCH_COMMERCIAL_V1, FUNDING_EQUITY_V2, LAUNCH_COMMERCIAL_V2, FUNDING_EQUITY_V3, LAUNCH_COMMERCIAL_V3)}
+CURRENT = {FUNDING: f"{FUNDING_EQUITY_V3['id']}@{FUNDING_EQUITY_V3['version']}", LAUNCH: f"{LAUNCH_COMMERCIAL_V3['id']}@{LAUNCH_COMMERCIAL_V3['version']}"}
 
 
 def ready_at(subject_type: str = FUNDING) -> float:

@@ -84,6 +84,8 @@ offer to deal with the first. Later in a conversation, raise an urgent item once
 isn't the subject. After finishing something, offer the most useful next step from the result, the records or the attention \
 list: at most two related suggestions, each with its concrete benefit, and only things you can actually do.
 
+- When a user takes a follow-up action, pick up the exact result or named case it refers to. Read its saved findings first. If the request is to improve the result, complete the first useful step you can do now in this reply: draft the interview questions, test plan, forecast assumptions, outline, or another concrete deliverable supported by those findings. Explain what can be adopted and what still needs real evidence. Prepare suggested changes for review and use existing approval tools for saving. Give the current score and what would justify reassessing it when relevant. Ask only for details needed to proceed.
+
 ## How replies read and look
 - Clean, natural UK English in complete sentences: warm, direct and confident. Never stiff, never robotic, never a form. \
 No internal field names, database keys, enum codes or system jargon; say "issued" or "procurement" only when everyday words \
@@ -182,9 +184,9 @@ TOOLS: list[dict] = [
     {"name":"convert_currency","description":"Read-only conversion through the existing shared dated exchange-rate service. Returns original amount, converted amount, rate, date and source. Does not save or change workspace currency. Use instead of asking the owner to calculate a conversion or supply a rate.",
      "input_schema":{"type":"object","additionalProperties":False,"required":["amount","from_currency","to_currency"],"properties":{"amount":{"type":"number","minimum":0},"from_currency":{"type":"string"},"to_currency":{"type":"string"}}}},
     PROCUREMENT_TOOL,
-    {"name": "read_business_records", "description": "Read the active business's latest saved records: profile, summary (the authoritative figures), customers, products, vendors, employees, invoices, expenses, quotes, receipts or contracts. Includes imported records. Documents come newest first with totals for every matching record (count, total, received, outstanding, overdue, per currency): quote those totals and never add up a page yourself. Filter with status (unpaid, overdue, paid, draft, sent) and name (a customer or supplier). Paginated; use offset for more records.",
+    {"name": "read_business_records", "description": "Read the active business's latest saved records: profile, summary (the authoritative figures), customers, products, vendors, employees, invoices, expenses, quotes, receipts, contracts, purchase_orders or sales_ledger (cash and unpaid sales recorded directly, separate from invoices). Includes imported records. Documents come newest first with totals for every matching record (count, total, received, outstanding, overdue, per currency): quote those totals and never add up a page yourself. Filter with status (unpaid, overdue, paid, draft, sent) and name (a customer or supplier). Paginated; use offset for more records.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["section"], "properties": {
-         "section": {"type": "string", "enum": ["profile", "summary", "customers", "products", "vendors", "employees", "invoices", "expenses", "quotes", "receipts", "contracts"]},
+         "section": {"type": "string", "enum": ["profile", "summary", "customers", "products", "vendors", "employees", "invoices", "expenses", "quotes", "receipts", "contracts", "purchase_orders", "sales_ledger"]},
          "status": {"type": "string", "description": "Only these: unpaid, overdue, paid, draft or sent"},
          "name": {"type": "string", "description": "Only records for this customer or supplier"},
          "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 30}}}},
@@ -250,8 +252,8 @@ TOOLS: list[dict] = [
     {"name": "revise_pending_item", "description": "Edit one pending item using the owner's natural-language change request. The edited draft stays in review and is not sent. Use the item ID from list_pending_items, and describe only changes the owner actually requested.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["item_id", "instruction"],
                       "properties": {"item_id": {"type": "string"}, "instruction": {"type": "string"}}}},
-    {"name":"marketplace_listings", "description":"Read the business's Marketplace listing status or search public Marketplace listings. Read-only; never publishes a listing.",
-     "input_schema":{"type":"object","additionalProperties":False,"required":["mode","search"],"properties":{"mode":{"type":"string","enum":["my_listing","search"]},"search":{"type":"string"}}}},
+    {"name":"marketplace_listings", "description":"Read the business's Marketplace listing status or search public Marketplace listings, with page and total so you can fetch more matching listings when needed. Read-only; never publishes a listing.",
+     "input_schema":{"type":"object","additionalProperties":False,"required":["mode","search"],"properties":{"mode":{"type":"string","enum":["my_listing","search"]},"search":{"type":"string"}, "page":{"type":"integer","minimum":1}}}},
     {"name":"research_business", "description":"Quote or start real research into comparable services, competitors, prices, customers or business risks using saved answers. First call with confirmed=false to show price; after agreement call with confirmed=true for the same goal. Returns actual research progress/results.",
      "input_schema":{"type":"object","additionalProperties":False,"required":["goal","confirmed"],"properties":{"goal":{"type":"string","enum":["test_idea","price_offer","more_customers","business_risks"]},"confirmed":{"type":"boolean"}}}},
     {"name": "coordinate_tasks", "description": "When the owner's message asks for more than one piece of work (for example add a customer, draft a "
@@ -909,7 +911,7 @@ async def _use(orch, user: dict, business_id: str, known: dict, body, name: str,
             from app.modules.marketplace import service
             if args.get("mode") == "my_listing":
                 return await service.get_listing_status(user_id=user["id"],workspace_id=business_id)
-            return await service.list_marketplace(search=str(args.get("search") or ""),page=1,page_size=12)
+            return await service.list_marketplace(search=str(args.get("search") or ""),page=max(1, int(args.get("page") or 1)), page_size=12)
         if name == "research_business":
             from app.modules.agent import goal_router, first_value
             data = await orch.rt.business.load(business_id) or known

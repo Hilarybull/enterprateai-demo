@@ -391,7 +391,9 @@ def _chat_message(m: dict) -> dict | None:
     if not role or not text:
         return None
     links = [{"label": str(x.get("label") or "")[:80], "to": str(x.get("to") or "")[:300]} for x in m.get("links") or [] if isinstance(x, dict) and x.get("to")][:4]
-    prompts = [{"label": str(x.get("label") or "")[:80], "prompt": str(x.get("prompt") or "")[:300], **({"value": x["value"]} if isinstance(x.get("value"), (str, int, float)) else {})}
+    prompts = [{"label": str(x.get("label") or "")[:80], "prompt": str(x.get("prompt") or "")[:300],
+                **({"reason": x["reason"][:240]} if isinstance(x.get("reason"), str) and x["reason"] else {}),
+                **({"value": x["value"]} if isinstance(x.get("value"), (str, int, float)) else {})}
                for x in m.get("prompts") or [] if isinstance(x, dict) and x.get("prompt")][:12]
     # The Assistant tab's cards, by type only: drawn again from the live case and records when the conversation is opened
     cards = [_card_kept(x) for x in m.get("cards") or [] if isinstance(x, dict) and x.get("type") in _CARD_TYPES][:4]

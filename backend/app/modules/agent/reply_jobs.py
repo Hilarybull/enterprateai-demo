@@ -194,6 +194,8 @@ async def status(orch, user, business_id, job_id):
     context = {"user_message": job.get("user_message"), "chat_id": job.get("chat_id"), "job_id": job_id}
     if job.get("state") == "complete":
         return {"state": "complete", "result": job["result"], **context}
+    if job.get("stop_requested"):
+        return {"state": "failed", "stopped": True, "message": job.get("message"), **context}
     if job.get("state") == "failed" or (_now() - datetime.fromisoformat(job["created_at"])).total_seconds() > TURN_SECONDS + 30:
         recovered = await recover_runs(orch,user,business_id,job_id,job)
         if recovered:
@@ -227,13 +229,20 @@ async def recovered_for_chat(orch,user,business_id,chat_id):
 
 async def stop(orch, user, business_id, request_id):
     job_id = job_id_for(business_id, user["id"], request_id)
-    await status(orch, user, business_id, job_id)  # Includes workspace and reply ownership checks.
+    await _access(orch, user, business_id)
+
     def mark(data):
         job = (data.get("agent_reply_jobs") or {}).get(job_id)
-        if job and job.get("user_id") == user["id"] and job.get("state") == "pending":
+        if not job or job.get("user_id") != user["id"]:
+            raise HTTPException(404, "Reply not found.")
+        if job.get("state") == "pending":
             job.update(state="failed", stop_requested=True, message="Stopped at your request.", finished_at=_now().isoformat())
-    await orch.rt.business.mutate(business_id, mark)
+        return "stopped" if job.get("stop_requested") else job["state"]
+
+    state = await orch.rt.business.mutate(business_id, mark)
+    if state != "stopped":
+        return {"state": state}
     task = _ACTIVE.get(job_id)
     if task:
         task.cancel()
-    return {"message": "Stopped. Any changes already completed are kept."}
+    return {"state": "stopped", "message": "Stopped. Any changes already completed are kept."}

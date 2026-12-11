@@ -46,16 +46,21 @@ def of(data: dict | None, today: date | None = None) -> dict[str, Any]:
                            "top_share": None, "clients": 0, "invoices": 0, "overdue": None, "expenses_counted": 0, "expense_days": [], "expense_months": 0,
                            "customers": [], "sources": {}}
     try:
-        recent_data = {**data, "financials": {**fin, "invoices": [i for i in fin.get("invoices") or [] if today - timedelta(days=365) <= (bz.parse_day(i.get("issued_at") or i.get("date") or i.get("issue_date") or i.get("created_at") or i.get("paid_at")) or date.min) <= today]}}
+        ledger = bz.paid_ledger_sales(data, today)
+        recent_ledger = [sale for sale, paid_on, _ in ledger if paid_on >= today - timedelta(days=365)]
+        recent_data = {**data, "financials": {**fin, "sales_ledger": recent_ledger, "invoices": [i for i in fin.get("invoices") or [] if today - timedelta(days=365) <= (bz.parse_day(i.get("issued_at") or i.get("date") or i.get("issue_date") or i.get("created_at") or i.get("paid_at")) or date.min) <= today]}}
         out["clients"] = len(bz.revenue_by_customer(data))
         conc = bz.concentration(recent_data, 40)
         if conc["customer_count"] >= 1 and conc["total_revenue"] > 0:
             out.update({"top_customer": conc["top_customers"][0]["customer"], "top_share": float(conc["top1_share_pct"]), "clients": out["clients"],
                         "customers": [{"name": c["customer"], "share": float(c["share_pct"])} for c in conc["top_customers"]]})
-            out["sources"]["top_share"] = "your paid invoices in the last 12 months"
+            out["sources"]["top_share"] = (
+                "your invoices and paid ledger sales by named customer in the last 12 months" if recent_ledger
+                else "your paid invoices in the last 12 months"
+            )
         # Money received on invoices, the reading the workspace card, the research and the funding check share
         from app.modules.agent import research
-        paid = research.paid_invoices(data, today)
+        paid = research.paid_invoices(data, today) + ledger
         first = min((d for _i, d, _v in paid), default=None)
         out["revenue_all_time"] = round(sum(v for _i, _d, v in paid), 2) if paid else None      # said as it is while too few months to average
         recent = [v for _i, d, v in paid if d >= since]
@@ -63,7 +68,8 @@ def of(data: dict | None, today: date | None = None) -> dict[str, Any]:
             months = months_on_record(first, today)
             out["revenue_monthly"] = round(sum(recent) / months, 2)
             out["revenue_months"] = months
-            out["sources"]["revenue_monthly"] = f"money received on your invoices in the last 92 days, averaged over {months} trading month(s)"
+            source = "invoices and ledger sales" if any(paid_on >= since for _, paid_on, _ in ledger) else "invoices"
+            out["sources"]["revenue_monthly"] = f"money received on your {source} in the last 92 days, averaged over {months} trading month(s)"
         invs = [i for i in fin.get("invoices") or [] if not i.get("archived")]
         out["invoices"] = len(invs)
         if invs:
