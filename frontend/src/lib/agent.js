@@ -72,6 +72,7 @@ export function replyText(res) {
 }
 
 const replyPolls = new Map();
+const replyAcknowledgements = new Map();
 const replyKey = businessId => `ea:agent:pending-reply:${businessId}:${useAuthStore.getState().email || "me"}`;
 export function pendingAgentReply(businessId) {
   try { return JSON.parse(sessionStorage.getItem(replyKey(businessId)) || "null"); } catch { return null; }
@@ -98,8 +99,17 @@ function replyOwner(businessId) {
 export async function stopAgentReply(businessId) {
   const job = pendingAgentReply(businessId);
   if (!job?.request_id) throw new Error("The request is still starting. Please try Stop again in a moment.");
+  const checkOwner = replyOwner(businessId);
+  const storageKey = replyKey(businessId);
+  const acknowledging = replyAcknowledgements.get(job.request_id);
+  if (acknowledging) {
+    const acknowledgement = await acknowledging;
+    if (acknowledgement?.kind !== "pending_reply") return { state: "complete" };
+  }
+  checkOwner();
   const result = await apiRequest(`/businesses/${encodeURIComponent(businessId)}/agent/replies/by-request/${encodeURIComponent(job.request_id)}/stop`, "POST", {});
-  forgetReply(businessId, job, replyKey(businessId));
+  checkOwner();
+  if (!result?.state || result.state === "stopped") forgetReply(businessId, job, storageKey);
   return result;
 }
 export function resumeAgentReply(businessId, job = pendingAgentReply(businessId), { withContext = false, onPending } = {}) {
@@ -164,7 +174,7 @@ export function resumeAgentReply(businessId, job = pendingAgentReply(businessId)
       if (result?.state === "failed") {
         forgetReply(businessId, job, storageKey);
         const error = new Error(result.message || "The reply couldn't finish. Please review your request before retrying.");
-        error.code = "AGENT_REPLY_FAILED";
+        error.code = result.stopped ? "AGENT_REPLY_STOPPED" : "AGENT_REPLY_FAILED";
         error.replyJob = {...job};
         error.userMessage = result.user_message;
         error.chatId = result.chat_id;
@@ -230,7 +240,9 @@ export function submitAgentRequest({ businessId, text, capability, params, sourc
       }
     }
   };
-  const sent = acknowledge().then(result => {
+  const acknowledgement = acknowledge().finally(() => replyAcknowledgements.delete(recovery.request_id));
+  if (payload.defer_reply) replyAcknowledgements.set(recovery.request_id, acknowledgement);
+  const sent = acknowledgement.then(result => {
     checkOwner();
     if (result?.kind !== "pending_reply") {
       if (payload.defer_reply) forgetReply(businessId, recovery, storageKey);

@@ -4,6 +4,7 @@
 // from the case and the business's own records; nothing is invented, and nothing is used before the owner approves it.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ChatMessageInput from "../ChatMessageInput";
+import Markdown from "../agent/Markdown";
 import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiRequest } from "../../api/client";
@@ -2470,7 +2471,7 @@ export default function CaseAssistant({ businessId, feature, subject, steps = []
               <div className="flex items-start gap-3">
                 <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-blue-50 dark:bg-brand-950/40"><Spark /></span>
                 <div className="min-w-0">
-                  <p className="whitespace-pre-line rounded-2xl bg-slate-100 px-4 py-3 text-[15px] text-slate-800 dark:bg-slate-800 dark:text-slate-100">{m.content}</p>
+                  <div className="rounded-2xl bg-slate-100 px-4 py-3 text-[15px] text-slate-800 dark:bg-slate-800 dark:text-slate-100"><Markdown text={m.content} /></div>
                   {m.at && <span className="mt-1 block text-[11.5px] text-slate-500">{clock(m.at)}</span>}
                   {m.follow && !m.follow.done && <span className="mt-2 flex items-center gap-2 text-[12.5px] text-brand-700" data-run-following><Spinner className="h-3.5 w-3.5" />Working on it…</span>}
                   {m.wait && !m.wait.done && <span className="mt-2 flex items-center gap-2 text-[12.5px] text-brand-700" data-validation-running><Spinner className="h-3.5 w-3.5" />Validating your idea…</span>}

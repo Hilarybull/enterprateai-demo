@@ -4,8 +4,21 @@ from datetime import timedelta
 
 from app.modules.agent import documents as docs
 from test_agent import OWNER, run
-from test_agent_more_documents import _env
+from test_agent_more_documents import _env as _plain_env
 
+
+
+def _costed(env):
+    """Bookkeeping with its delivery cost on record (none), as the invoice cost rule requires (sales_costs.py, 30 Nov): these
+    tests are about what happens after the draft, not the cost question (that is test_invoice_cost_intake.py)."""
+    for p in env.businesses["A"]["data"]["catalogue"]["products"]:
+        if p.get("name") == "Bookkeeping":
+            p.update(unit_cost=0, cost_known=True)
+    return env
+
+
+def _env():
+    return _costed(_plain_env())
 
 def _send(env, text, answers=None):
     r = env.submit(text=text)["run"]

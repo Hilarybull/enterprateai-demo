@@ -50,7 +50,7 @@ export function statusWords(result, latest) {
   const partial = !Number.isFinite(n) && Number.isFinite(Number(result?.partial_score)) && result?.partial_score !== null;
   if (partial) n = Number(result.partial_score);
   // The one "ready" threshold, as the checklist sets it (22 Oct: 75), sent with the result
-  const readyAt = Number.isFinite(Number(result?.ready_at)) ? Number(result.ready_at) : 75;
+  const readyAt = result?.ready_at != null && Number.isFinite(Number(result.ready_at)) ? Number(result.ready_at) : 70;
   const ready = !partial && (Number.isFinite(n) ? n >= readyAt && failed === 0 : gaps === 0);
   // Risks are said as risks, never "Not ready yet" (the owner, 24 Oct)
   const sentence = kind === "risks" ? (gaps ? `${gaps} ${gaps === 1 ? "risk" : "risks"} to act on.` : "No risks found in your records.")

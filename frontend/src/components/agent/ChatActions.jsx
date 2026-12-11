@@ -10,6 +10,7 @@ import { markdownToHtml } from "../DocumentEditor";
 import { premiumFlow } from "../ResearchReview";
 import { toast } from "../../lib/toast";
 import ActionButton from "../ActionButton";
+import IdeaInputReview from "./IdeaInputReview";
 
 const BOX = "rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
 const dateWord = (value) => {
@@ -84,7 +85,7 @@ export function ScenarioCard({ card }) {
 }
 
 /** A waiting item, read in the chat: Approve, Edit (typed in the chat) and Reject; only "Open full document" leaves. */
-export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, go, onConvert = null }) {
+export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, go, onConvert = null, busy }) {
   const [state, setState] = useState("");
   const [problem, setProblem] = useState("");
   // A preview reopened from a saved conversation keeps only which draft it was: shown again when asked
@@ -115,6 +116,8 @@ export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, 
     );
   }
   const p = preview || {};
+  const accepted = state === "approved" || p.accepted;
+  const idea = p.found && p.kind === "idea_validation" && state !== "rejected";
   const money = (n) => { try { return new Intl.NumberFormat(undefined, { style: "currency", currency: p.currency || "GBP", currencyDisplay: "narrowSymbol", maximumFractionDigits: 0 }).format(Number(n) || 0); } catch { return String(n); } };
   const draftId = p.draft_id || item.draft_id;
   const approvalId = p.approval_id || item.approval_id;
@@ -163,9 +166,14 @@ export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, 
           {(item.to || p.to) && <ActionButton type="button" className={BTN} onClick={() => go(item.to || p.to)} data-open-draft>Open it</ActionButton>}
         </div>
       )}
-      {state === "approved" || state === "rejected" ? (
+      {idea && p.form_available && draftId && (
+        <div className="mt-4 border-t border-slate-200 pt-4">
+          <IdeaInputReview key={draftId} businessId={businessId} draftId={draftId} busy={busy} />
+        </div>
+      )}
+      {accepted || state === "rejected" ? (
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <p className="text-[13.5px] font-semibold text-emerald-700">{state === "approved" ? "Done." : "Rejected."}</p>
+          <p className="text-[13.5px] font-semibold text-emerald-700">{accepted ? "Done." : "Rejected."}</p>
           {state === "approved" && onConvert && /quot/i.test(`${p.kind || ""} ${p.title || item.title || ""}`) && (
             <ActionButton type="button" className={BTN} onClick={() => onConvert(p.title || item.title)} data-convert>Convert to invoice</ActionButton>
           )}

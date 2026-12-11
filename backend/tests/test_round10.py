@@ -95,6 +95,7 @@ def test_the_agent_drafts_what_is_still_blank_and_never_another_offerings_words(
     class Model:
         async def generate_text(self, *, system, prompt, feature, max_tokens):
             seen["prompt"] = prompt
+            seen.setdefault("prompts", []).append(prompt)
             return SimpleNamespace(text=_json.dumps({"fields": {
                 "market.acquisition_approach": "Leaflets and local Facebook groups in Leeds, then repeat bookings",
                 "market.differentiation": "A mobile grooming van at the door",
@@ -129,7 +130,10 @@ def test_the_agent_drafts_what_is_still_blank_and_never_another_offerings_words(
     assert "differentiation" not in case["market"]                       # another offering's words: never put in
     assert case["risks"][0]["risk"] == "Few repeat bookings" and case["risks"][0]["id"]
     assert svc.store.row["data"]["agent_drafts"]["market.acquisition_approach"]["source"]      # a draft, with where it came from
-    assert "grooming" not in seen["prompt"]                                # nor sent to the model
+    # nor sent to the model: the other offering's words from the workspace are in no prompt (a later pass may show the model
+    # its own earlier suggestions, which are not the workspace's)
+    assert seen["prompts"] and "grooming" not in seen["prompts"][0]
+    assert not any(w in p for p in seen["prompts"] for w in ("Mobile dog grooming van serving Leeds suburbs", "Dog owners in Leeds suburbs"))
 
 
 def test_months_gone_by_become_actuals_from_business_operations():

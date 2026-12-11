@@ -84,20 +84,19 @@ def _clean_assistant_answer(text: str) -> str:
     if not cleaned:
         return ""
 
-    cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", cleaned)
-    cleaned = re.sub(r"__(.*?)__", r"\1", cleaned)
+    # The Agent chat lays replies out (bold, lists, tables, short headings: agent audit 05), so the layout is kept; only the
+    # marks it can't show are taken out, and spacing is tidied
+    cleaned = re.sub(r"__(.*?)__", r"**\1**", cleaned)
     cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
 
     lines = []
     for raw_line in cleaned.split("\n"):
-        line = raw_line.strip()
-        if not line:
+        line = raw_line.rstrip()
+        if not line.strip():
             if lines and lines[-1] != "":
                 lines.append("")
             continue
-        line = re.sub(r"^#{1,6}\s*", "", line)
-        line = re.sub(r"^>\s*", "", line)
-        line = re.sub(r"^(?:[-*•]\s+|\d+\.\s+)", "", line)
+        line = re.sub(r"^\s*#{5,6}\s*", "#### ", line)      # at most four levels
         lines.append(line)
 
     cleaned = "\n".join(lines).strip()
@@ -297,10 +296,19 @@ async def chat_about_business(*, user_id: str, payload: BusinessAssistantChatReq
         "proposes that next step in plain words, for example \"Do you want me to add AI Automation Service to your catalogue, "
         "or create a new service?\". Ask it; never say it has been done. "
         + memory.RULES + " "
-        "Return plain text only. Do not use markdown, bold markers, bullet lists, numbered lists, or hyphen-led list formatting."
+        "Write as a senior business advisor: lead with the answer, then the supporting detail, then the next step. Clean UK "
+        "English in complete sentences. The chat shows markdown: **bold** for the key figure, a numbered list for steps in order, "
+        "bullets for several separate points, a short table to compare items, and plain paragraphs otherwise. Never use em or en dashes."
     )
+    from app.modules.agent import facts as business_facts
+    try:
+        authoritative = business_facts.snapshot(workspace_data, datetime.now(timezone.utc).date())
+    except Exception:      # noqa: BLE001 - the baseline below still stands
+        authoritative = {}
     prompt = (
         f"Business name: {business_name}\n\n"
+        f"AUTHORITATIVE FACTS (worked out from every record in the workspace just now; quote these figures exactly, and say "
+        f"plainly when they and the records below don't show something):\n{_compact_json(authoritative, limit=8000)}\n\n"
         f"COMPUTED FINANCIAL BASELINE (authoritative — always use these figures for financial questions):\n"
         f"{_compact_json(financial_baseline, limit=2000)}\n\n"
         + "".join(f"{label}:\n{_compact_json(value, limit=6000)}\n\n" for label, value in labelled.items())
@@ -326,6 +334,19 @@ async def chat_about_business(*, user_id: str, payload: BusinessAssistantChatReq
         async with credit_guard(user_id, "chat_message"):
             result = await llm.generate_text(system=system, prompt=prompt, feature="business_assistant.chat")
             answer = _clean_assistant_answer(result.text or "")
+            # Accuracy first (agent audit 05): every figure must be one the records gave it. One chance to correct, then any
+            # sentence with a figure that still can't be confirmed is left out, and the owner is told
+            evidence = system + "\n" + prompt
+            bad = business_facts.unverified(answer, evidence)
+            if bad and not answer.lstrip().startswith(NOTHING):
+                again = await llm.generate_text(system=system, prompt=prompt + "\n\nSYSTEM CHECK (not from the owner): your previous "
+                                                f"answer used figures that are not in the data above: {', '.join(bad)}. Answer again using "
+                                                "only figures given above, exactly as given. Do not mention this check.",
+                                                feature="business_assistant.chat")
+                retry = _clean_assistant_answer(again.text or "")
+                if retry:
+                    result, answer = again, retry
+                answer = business_facts.without(answer, business_facts.unverified(answer, evidence))
             if not answer:
                 raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Business assistant returned an empty response.")
             if answer.lstrip().startswith(NOTHING):

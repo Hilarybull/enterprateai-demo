@@ -267,7 +267,7 @@ def _estimated_share(profile: dict, criterion: dict, snapshot: dict) -> Decimal:
 
 # The thresholds a shown score must never seem to cross: 59.5 is shown as 59, never "60" beside "Not ready" (and 74.5 as
 # 74 beside "Preparation gaps remain"). Classification always compares the unrounded score.
-_NEVER_ROUNDED_UP_TO = (60, 75, 80)
+_NEVER_ROUNDED_UP_TO = (60, 70, 75, 80)
 
 
 def display_score(score: float | Decimal | None) -> int | None:

@@ -179,9 +179,9 @@ function loadV4Draft() {
     return JSON.parse(raw);
   } catch { return null; }
 }
-function saveV4Draft(form, step, journey) {
+function saveV4Draft(form, step, journey, historyId) {
   const key = scoped(V4_DRAFT_KEY);
-  try { if (key) window.localStorage.setItem(key, JSON.stringify({ form, step, journey })); } catch {}
+  try { if (key) window.localStorage.setItem(key, JSON.stringify({ form, step, journey, historyId })); } catch {}
 }
 function clearV4Draft() {
   const key = scoped(V4_DRAFT_KEY);
@@ -515,6 +515,17 @@ export default function ValidationWizardPage() {
   const [v4Journey, setV4Journey] = useState(null); // always start at selection screen
   const [v4Step, setV4Step] = useState(0); // always start at step 0
   const [v4Form, setV4Form] = useState(_v4Draft?.form ?? {});
+  const [v4HistoryId, setV4HistoryId] = useState(null);
+  const savedV4Result = validationHistory.find((entry) => entry?.id === v4HistoryId && entry.result);
+
+  function startNewV4() {
+    clearV4Draft();
+    setV4HistoryId(null);
+    setV4Form({});
+    setMode("v4");
+    setV4Step(0);
+    setV4Journey(null);
+  }
   // Another workspace chosen: its own draft, never the last one's left on screen (31 Oct)
   const draftFor = useRef(storedWorkspaceId);
   useEffect(() => {
@@ -523,7 +534,10 @@ export default function ValidationWizardPage() {
     draftFor.current = storedWorkspaceId;
     // only a real switch from one workspace to another: never when the workspace is first known, which wiped the answers a
     // validation had just loaded (the owner, 31 Oct: the Agent's validation opened as an empty form)
-    if (was && storedWorkspaceId) setV4Form(loadV4Draft()?.form ?? {});
+    if (was && storedWorkspaceId) {
+      setV4HistoryId(null);
+      setV4Form(loadV4Draft()?.form ?? {});
+    }
   }, [storedWorkspaceId]);
   const [v4Error, setV4Error] = useState(null);
   const v4ErrorRef = useRef(null);
@@ -1390,9 +1404,9 @@ export default function ValidationWizardPage() {
   // Persist in-progress v4 draft so navigation away doesn't wipe the form
   useEffect(() => {
     if (v4Journey && v4Step > 0) {
-      saveV4Draft(v4Form, v4Step, v4Journey);
+      saveV4Draft(v4Form, v4Step, v4Journey, v4HistoryId);
     }
-  }, [v4Form, v4Step, v4Journey]);
+  }, [v4Form, v4Step, v4Journey, v4HistoryId]);
 
   useEffect(() => {
     if (!isCreateWorkspace) return;
@@ -2111,7 +2125,12 @@ export default function ValidationWizardPage() {
         // over the current draft (entry from URL params has no payload or journey).
         const vHistory = Array.isArray(data.validation_history) ? data.validation_history : [];
         const apiHistEntry = vHistory.find((e) => String(e?.id) === String(entry.id));
-        const payload = entry.payload || apiHistEntry?.payload || data.draft_idea_validation || data.idea_validation;
+        if (entry.type === "v4_validation" && !apiHistEntry && !entry.payload) {
+          setError("This saved validation could not be found in the current workspace.");
+          return;
+        }
+        const reviewed = skipNavigation && !isViewing && (entry.reviewed_payload || apiHistEntry?.reviewed_payload);
+        const payload = reviewed || entry.payload || apiHistEntry?.payload || data.draft_idea_validation || data.idea_validation;
         if (!payload || typeof payload !== "object") {
           setError("We could not find the saved business inputs for this history item.");
           return;
@@ -2122,6 +2141,8 @@ export default function ValidationWizardPage() {
 
         const bizResult = entry.result || apiHistEntry?.result || null;
         if (bizResult) setValidation(bizResult);
+        setValidationHistory(buildUnifiedValidationHistory(data));
+        setV4HistoryId(bizResult ? entry.id : null);
 
         await apiRequest(`/validation/${activeWorkspaceId}`, "PATCH", {
           data: {
@@ -3158,7 +3179,7 @@ export default function ValidationWizardPage() {
               {mode === "fill" ? (
                 <button
                   type="button"
-                  onClick={() => { clearV4Draft(); setV4Form({}); setMode("v4"); setV4Step(0); setV4Journey(null); }}
+                  onClick={startNewV4}
                   className="group flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-sm font-bold text-slate-600 shadow-sm ring-1 ring-slate-200 transition-all hover:bg-slate-50 hover:text-brand-600"
                 >
                   <svg className="h-4 w-4 transition-transform group-hover:-translate-x-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
@@ -3793,7 +3814,7 @@ export default function ValidationWizardPage() {
                       <button
                         type="button"
                         className="shrink-0 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700 transition"
-                        onClick={() => { setV4Journey(_v4Draft.journey); setV4Step(_v4Draft.step); }}
+                        onClick={() => { setV4HistoryId(_v4Draft.historyId ?? null); setV4Journey(_v4Draft.journey); setV4Step(_v4Draft.step); }}
                       >
                         Resume
                       </button>
@@ -3975,6 +3996,11 @@ export default function ValidationWizardPage() {
 
                 return (
                   <div className="space-y-4">
+                    {savedV4Result && !isLast && (
+                      <Button type="button" onClick={() => editHistoryEntry(savedV4Result)}>
+                        View saved results · 0 credits
+                      </Button>
+                    )}
                     {/* Progress bar */}
                     <div className="rounded-2xl border border-slate-200 bg-white px-6 py-4">
                       <div className="flex items-center justify-between mb-2">
@@ -4587,7 +4613,12 @@ export default function ValidationWizardPage() {
                         Back
                       </button>
                       {isLast ? (
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center justify-end gap-3">
+                          {savedV4Result && (
+                            <Button type="button" disabled={v4Saving} onClick={() => editHistoryEntry(savedV4Result)}>
+                              View saved results · 0 credits
+                            </Button>
+                          )}
                           {v4Journey === "basic" && (
                             <button
                               type="button"
@@ -4603,10 +4634,10 @@ export default function ValidationWizardPage() {
                           <button
                             type="button"
                             disabled={v4Saving}
-                            onClick={() => { if (triggerDemoGate?.("validation")) return; setCreditModal({ featureName: "Idea Validation", creditCost: v4Journey === "comprehensive" ? 25 : 0, featureCode: v4Journey === "comprehensive" ? "idea_validation_comprehensive" : "idea_validation", onConfirm: () => { setCreditModal(null); markV4StepComplete(v4Step); handleV4Evaluate(); } }); }}
+                            onClick={() => { if (triggerDemoGate?.("validation")) return; setCreditModal({ featureName: savedV4Result ? "New validation report" : "Idea Validation", creditCost: v4Journey === "comprehensive" ? 25 : 0, featureCode: v4Journey === "comprehensive" ? "idea_validation_comprehensive" : "idea_validation", onConfirm: () => { setCreditModal(null); markV4StepComplete(v4Step); handleV4Evaluate(); } }); }}
                             className="flex items-center gap-2 rounded-xl bg-brand-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-brand-700 disabled:opacity-50"
                           >
-                            {v4Saving ? "Running validation..." : "Run Validation"}
+                            {v4Saving ? "Running validation..." : savedV4Result ? "Run a new validation" : "Run Validation"}
                             {!v4Saving && <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M5 12h14m-7-7l7 7-7 7" /></svg>}
                           </button>
                         </div>
@@ -4641,7 +4672,7 @@ export default function ValidationWizardPage() {
                   {canEvaluateIdea && (
                     <button
                       type="button"
-                      onClick={() => { clearV4Draft(); setV4Form({}); setMode("v4"); setV4Step(0); setV4Journey(null); }}
+                      onClick={startNewV4}
                       className="group relative w-full flex items-center gap-5 overflow-hidden rounded-3xl border-2 border-violet-200 bg-gradient-to-br from-violet-50 to-indigo-50 p-6 text-left transition-all duration-300 hover:border-violet-400 hover:shadow-xl"
                     >
                       <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-violet-600 text-white shadow-lg transition-transform duration-300 group-hover:scale-110">
@@ -4760,7 +4791,7 @@ export default function ValidationWizardPage() {
                 {!isCreateWorkspace && (
                   <button
                     type="button"
-                    onClick={() => { clearV4Draft(); setV4Form({}); setMode("v4"); setV4Step(0); setV4Journey(null); }}
+                    onClick={startNewV4}
                     className="group flex items-center gap-2 text-sm font-bold text-slate-500 hover:text-brand-600 transition-colors"
                     disabled={isLoading}
                   >
@@ -5221,7 +5252,7 @@ export default function ValidationWizardPage() {
                     <div className="space-y-3">
                       <div className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-8 text-center">
                         <div className="text-sm font-semibold text-slate-600">Please start a new validation.</div>
-                        <button onClick={() => { clearV4Draft(); setV4Form({}); setMode("v4"); setV4Step(0); setV4Journey(null); }} className="mt-2 text-xs font-bold text-brand-600 hover:underline">Start new validation</button>
+                        <button onClick={startNewV4} className="mt-2 text-xs font-bold text-brand-600 hover:underline">Start new validation</button>
                       </div>
                     </div>
                   ) : null}
@@ -6033,7 +6064,7 @@ export default function ValidationWizardPage() {
                       <div className="flex w-full items-center justify-between gap-4">
                         <button
                           type="button"
-                          onClick={() => { clearV4Draft(); setV4Form({}); setMode("v4"); setV4Step(0); setV4Journey(null); }}
+                          onClick={startNewV4}
                           className="text-sm font-bold text-slate-400 hover:text-slate-600 transition-colors"
                           disabled={isLoading}
                         >

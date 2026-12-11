@@ -109,7 +109,7 @@ def _classify(out: dict | None) -> tuple[str, str, dict | None]:
         if st == "succeeded":
             return (NOT_DONE if outcome.get("skipped") else DONE), summary, run
         if st == "awaiting_approval":
-            return WAITING_APPROVAL, "Drafted and waiting for your approval. Nothing has been sent.", run
+            return WAITING_APPROVAL, "Drafted for your review. Nothing has been sent.", run
         if st == "running" and sub == "waiting_for_information":
             pq = run.get("pending_question") or {}
             return NEEDS_INPUT, str(pq.get("question") or "I need a few details."), run
@@ -301,26 +301,72 @@ async def _review_cards(orch, user: dict, business_id: str, run_ids: set[str]) -
     return [{"type": "preview", "item": {**i, "open": True}} for i in items if i.get("run_id") in run_ids][:6]
 
 
+# The order a reply reports in: what is finished first, then what the owner must do, then what is held up
+_GROUPS = ((DONE, "Done"), (ANSWERED, "Answered"), (WAITING_APPROVAL, "Waiting for your approval"),
+           (NEEDS_INPUT, "Needs your answer"), (NEEDS_CONFIRMATION, "Needs your go-ahead"), (IN_PROGRESS, "In progress"),
+           (NOT_STARTED, "Not started yet"), (BLOCKED, "Not available on your plan"), (NOT_DONE, "Not done"), (FAILED, "Didn't go through"))
+
+
+def _sentence(text: str) -> str:
+    text = " ".join(str(text or "").split())
+    return text if not text or text[-1] in ".?!:" else text + "."
+
+
 def reply_text(plan: Plan) -> str:
+    """Several pieces of work reported as an assistant would: a one-line summary, then each piece under its outcome, with who
+    handled it and what happened, then the one thing to do next."""
     n = len(plan.tasks)
-    lines = []
-    for i, t in enumerate(plan.tasks, 1):
-        who = specialists.label(planner._owned(t.capability))
-        asked = f" (asked for by {specialists.BY_KEY[t.requested_by].name})" if t.requested_by in specialists.BY_KEY else ""
-        lines.append(f"{i}. **{_title(t)}**, {who}{asked}: **{LABEL.get(t.status, t.status)}.** {t.message}".rstrip())
-    counts: dict[str, int] = {}
-    for t in plan.tasks:
-        counts[t.status] = counts.get(t.status, 0) + 1
-    tally = ", ".join(f"{v} {LABEL[k].lower()}" for k, v in counts.items())
-    head = f"I split this into {n} tasks and coordinated them ({tally})." if n > 1 else ""
-    sent_note = ""
+    done = sum(1 for t in plan.tasks if t.status in (DONE, ANSWERED))
+    yours = [t for t in plan.tasks if t.status in (WAITING_APPROVAL, NEEDS_INPUT, NEEDS_CONFIRMATION)]
+    is_are = "is" if done == 1 else "are"
+    head = ("All done." if done == n else
+            f"{done} of the {n} {is_are} done, and {len(yours)} need{'s' if len(yours) == 1 else ''} you." if done and yours else
+            f"{done} of the {n} {is_are} done." if done else
+            f"Here's where the {n} stand: each one needs you before it can finish." if yours and len(yours) == n else
+            f"Here's where the {n} stand.")
+    sections = []
+    long = [t for t in plan.tasks if "\n" in str(t.message or "").strip() or len(str(t.message or "")) > 260]
+    for status, title in _GROUPS:
+        group = [t for t in plan.tasks if t.status == status]
+        if not group:
+            continue
+        lines = []
+        for t in group:
+            who = specialists.label(planner._owned(t.capability)).replace("Agent ", "").split(", ", 1)[-1]
+            asked = f", asked for by {specialists.BY_KEY[t.requested_by].name}" if t.requested_by in specialists.BY_KEY else ""
+            detail = "see below." if t in long else _sentence(t.message)
+            if status == WAITING_APPROVAL:
+                detail = detail.replace(" Nothing has been sent.", "")      # said once, below
+            lines.append(f"- **{_title(t)}** ({who}{asked}){': ' + detail if detail else ''}")
+        sections.append(f"**{title}**\n" + "\n".join(lines))
+    notes = []
     if any(t.status == WAITING_APPROVAL for t in plan.tasks):
-        sent_note = "\n\nNothing has been sent. " + ("You asked to review everything first, so the drafts are below for your review."
-                                                     if plan.review_before_send else "The drafts are below for your review.")
-    follow = ""
+        notes.append("Nothing has been sent. " + ("As you asked, the drafts are below for you to review first."
+                                                  if plan.review_before_send else "The drafts are below for your review."))
     if any(t.status in (NOT_STARTED, NEEDS_CONFIRMATION) for t in plan.tasks):
-        follow = "\n\nWhen you've answered what's needed, say **continue** and I'll carry on with the rest."
-    return (head + "\n\n" if head else "") + "\n".join(lines) + sent_note + follow
+        notes.append("Once you've answered what's needed, say **continue** and I'll carry on with the rest.")
+    elif any(t.status == NEEDS_INPUT for t in plan.tasks):
+        notes.append("Reply with what's needed and I'll finish it.")
+    # A long answer (an assessment, a comparison) keeps its own layout, under its own heading
+    details = [f"### {HEADINGS.get(t.capability) or _title(t)}\n\n{str(t.message).strip()}" for t in long]
+    if len(long) == n:      # every part is a full answer: straight to them, no summary list of "see below"
+        answered = all(t.status in (DONE, ANSWERED) for t in plan.tasks)
+        lead = f"Here are all {_count_word(n)} answers." if answered else head
+        return lead + "\n\n" + "\n\n".join(details) + ("\n\n" + " ".join(notes) if notes else "")
+    return head + "\n\n" + "\n\n".join(sections + details) + ("\n\n" + " ".join(notes) if notes else "")
+
+
+# Headings for answers shown in full (never the owner's own words turned into a title)
+HEADINGS = {"health_check": "Business health check", "record_gaps": "Records with missing details", "service_answer": "What you offer",
+            "risk_check": "Your biggest risks", "survival_risk": "Cash for salaries and bills", "funding_readiness": "Funding readiness",
+            "funding_readiness_raise": "Funding readiness", "funding_need": "How much funding you need", "hire_comparison": "The cost of hiring",
+            "price_change": "What a price change does", "cash_vs_sales": "Why cash is falling", "client_loss": "Losing your biggest customer",
+            "expansion_check": "Can you afford to expand?", "proposal_comparison": "Vendor proposals compared", "rfq_opportunities": "Quote requests to answer",
+            "launch_checklist": "Launch checklist", "enquiry_lookup": "The enquiry", "idea_assessment": "Your idea", "records_question": "From your records"}
+
+
+def _count_word(n: int) -> str:
+    return {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}.get(n, str(n))
 
 
 async def reply(orch, user: dict, business_id: str, plan: Plan) -> dict:

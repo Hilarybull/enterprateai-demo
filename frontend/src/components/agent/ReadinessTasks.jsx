@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { apiRequest, apiRequestCached } from "../../api/client";
 import ReadinessReviewDialog from "./ReadinessReviewDialog";
 import { getPath, setPath } from "../../lib/readiness";
-import { readinessApprovalReply } from "../../lib/readinessApprovalReply";
+import { READINESS_TARGET } from "../../lib/related";
+import { readinessApprovalReply, relatedServices } from "../../lib/readinessApprovalReply";
 import { Field } from "../readiness/Fields";
 import ThinkingProgress from "./ThinkingProgress";
 import ActionButton from "../ActionButton";
@@ -296,10 +297,37 @@ export default function ReadinessTasks({ item: initialItem, businessId, busy, on
   const selectedDraft=(item.drafts||[]).find(t=>keyFor(t,true)===panel?.key);
   const selected=selectedDraft||(item.items||[]).find(t=>keyFor(t)===panel?.key);
   const popupBody=editor?editorPanel:selected?reviewPanel(selected,!!selectedDraft,panel.key):null;
+  const nextStep = item.items?.[0];
+  const nextDraft = item.drafts?.[0];
+  const populated = nextStep?.has_values && nextStep.values?.length > 0;
+  const needsEvidence = nextStep && ["attestation", "evidence", "documents"].includes(nextStep.review);
+  const canDraftNext = nextStep && !populated && !needsEvidence && nextStep.can_suggest !== false;
+  const services = relatedServices((item.items || []).map(step => `${step.title || ""} ${step.detail || ""}`).join(" "));
   return <section data-readiness-tasks aria-label={item.title} className="w-full max-w-2xl space-y-4 rounded-2xl border border-slate-200 bg-white p-4 text-sm sm:p-5">
     <div className="flex items-start justify-between gap-3"><h3 className="text-base font-semibold text-slate-900">{item.title}</h3><ActionButton type="button" disabled={locked} aria-label="Refresh pending items" onClick={async () => { setSaving(true); setProblem(""); try { await refresh(); } catch (error) { setProblem(error.message || "The list couldn't refresh."); } finally { setSaving(false); } }} className="flex min-h-11 shrink-0 items-center rounded-lg px-2 text-xs font-semibold text-brand-700 hover:bg-brand-50">Refresh</ActionButton></div>
     {problem && !popupBody && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-700">{problem}</p>}
     {note && <p role="status" className="text-emerald-700">{note}</p>}
+    {(nextStep || nextDraft) && <section aria-label="Improve readiness" className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/60 p-4">
+      <h4 className="font-semibold text-slate-900">Improve your readiness{typeof item.score === "number" && ` · ${item.score}/100`}</h4>
+      {typeof item.score === "number" && item.score < READINESS_TARGET && <p className="text-slate-700">
+        Aim for {READINESS_TARGET}/100. Start with the first outstanding item below and review the supporting evidence.
+      </p>}
+      <ActionButton type="button" disabled={locked} className={primary} onClick={() => {
+        if (!nextStep) return openReview(nextDraft, true);
+        if (populated) return openReview(nextStep);
+        if (canDraftNext) return agentHelp(nextStep, keyFor(nextStep));
+        if (nextStep.review === "documents" && item.pack) return openPack(false);
+        return edit(nextStep);
+      }}>{!nextStep || populated ? "Review the next item" : canDraftNext ? "Ask the agent to draft the next item" : "Add or review what’s needed"}</ActionButton>
+      <p className="text-xs text-slate-600">Saving changes or reviewing evidence updates the score when the check criteria are met.</p>
+    </section>}
+    {onSend && services.length > 0 && <section aria-label="Related services" className="space-y-3 rounded-xl border border-slate-200 p-4">
+      <h4 className="font-semibold text-slate-900">Related services</h4>
+      {services.map(([, label, reason, prompt]) => <div key={label} className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 flex-1 text-slate-600">{reason}</p>
+        <ActionButton type="button" disabled={locked} className={button} onClick={() => onSend(prompt, { caseId: item.case_id })}>{label}</ActionButton>
+      </div>)}
+    </section>}
     {(item.approval_errors || item.draft_errors) && <aside role="status" className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">
       <p className="font-semibold">{item.approval_errors ? "Other valid suggestions were saved. These values need correction:" : "These suggestions need correction. Other suggestions can still be approved:"}</p>
       {Object.entries({...item.draft_errors,...item.approval_errors}).map(([path,message]) => {

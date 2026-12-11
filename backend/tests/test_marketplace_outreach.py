@@ -26,6 +26,12 @@ def world(monkeypatch):
     s._send_invitation = send
     monkeypatch.setattr(d.DirectoryService, "_invites_enabled", staticmethod(lambda: True))
     monkeypatch.setattr(d.DirectoryService, "_reminders_enabled", staticmethod(lambda: True))
+    # The weekly reminder is the superadmin's to switch on (email settings, 30 Nov); these tests are about its timing, so it is on
+    from app.shared.email import catalog
+
+    async def setting(kind):
+        return {"kind": kind, "enabled": True} if kind == "claim_weekly_reminder" else None
+    monkeypatch.setattr(catalog, "setting", setting)
     return env, s
 
 
@@ -208,3 +214,17 @@ def test_suggestions_are_only_listed_businesses_closest_first_and_show_nothing_p
     assert run(s.suggest_names("n")) == []
     run(s.set_visibility(ADMIN, "admin_only"))
     assert run(s.suggest_names("Northwind")) == []
+
+
+def test_no_weekly_reminder_until_the_superadmin_switches_it_on(world, monkeypatch):
+    env, s = world
+    at(s, MONDAY_7 - timedelta(days=7))
+    index(env)
+    s.sent.clear()
+    from app.shared.email import catalog
+
+    async def off(kind):
+        return None
+    monkeypatch.setattr(catalog, "setting", off)
+    at(s, MONDAY_7)
+    assert run(s.send_claim_reminders()) == 0 and s.sent == []

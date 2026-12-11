@@ -156,7 +156,10 @@ async def preview(user: dict, business_id: str, *, run_id: str | None = None, dr
     from app.modules.agent.router import get_orchestrator
     orch = get_orchestrator()
     data = await orch.rt.business.load(business_id) or {}
-    drafts_ = [x for x in data.get("agent_drafts") or [] if isinstance(x, dict) and x.get("status") not in ("accepted", "rejected", "replaced")]
+    drafts_ = [x for x in data.get("agent_drafts") or [] if isinstance(x, dict) and (
+        x.get("status") not in ("accepted", "rejected", "replaced")
+        or (x.get("kind") == "idea_validation" and x.get("status") == "accepted")
+    )]
     # A document the task made is a draft, not an approval (the owner, 30 Oct: a business plan made, its card "This isn't waiting
     # any more"): found by its id, else by the task that made it
     d = next((x for x in drafts_ if draft_id and x.get("id") == draft_id), None) or next((x for x in drafts_ if run_id and x.get("run_id") == run_id), None)
@@ -187,7 +190,9 @@ async def preview(user: dict, business_id: str, *, run_id: str | None = None, dr
                     text += "- " + readable(value) + "\n\n"
             edit_to = f"/validation?history_id={entry['id']}&history_type=v4_validation"
             return {"found":True,"kind":"idea_validation","draft_id":d["id"],"title":title,"text":text[:12000],
-                    "to":f"{edit_to}&view=results","editable":False,"edit_to":edit_to}
+                    "accepted":d.get("status") == "accepted",
+                    "form_available": isinstance(entry.get("payload"), dict),
+                    "to":f"{edit_to}&view=results","editable":False,"edit_to":f"{edit_to}&edit=1"}
         text = await _document_text(user, d)
         return {"found": True, "kind": d.get("kind"), "draft_id":d["id"], "title": d.get("title"), "text": text[:12000], "to": d.get("to"), "editable": bool(d.get("ref")) and bool(text)}
     run = await orch.rt.store.get_run(run_id) if run_id else None

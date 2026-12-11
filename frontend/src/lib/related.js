@@ -1,10 +1,12 @@
 // What to do next once a case is ready (F-8, 22 Oct): related EnterprateAI services, by journey. Shown only when the
-// check's own classification is "ready" (the checklist's one threshold, 75), the result is current and nothing blocks it.
+// check's own classification is "ready" or its score reaches the checklist threshold.
 // Each opens its tool with this business and case already loaded; something done shows as "Done · View"; a premium
 // service the plan doesn't include shows an upgrade instead of a broken link.
 
-export function relatedReady(summary, readyAt = 75, shownScore = null) {
-  // The score on screen at the ready threshold (75) or above: always (the owner's QA, 22 Oct: "my score is 93!!!"). A step
+export const READINESS_TARGET = 70;
+
+export function relatedReady(summary, readyAt = READINESS_TARGET, shownScore = null) {
+  // The score on screen at the ready threshold or above: always. A step
   // still open is listed above it; the recommendations never wait on it.
   if (summary?.classification === "ready") return true;
   // The summary's score only (G5, 23 Oct): never the points known so far while the full score waits

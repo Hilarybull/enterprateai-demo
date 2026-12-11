@@ -4,6 +4,12 @@ fine said; no made-up score. The same chat from the landing page, the dashboard 
 from test_goal_onboarding import world, OWNER, run  # noqa: F401
 from test_round12_risk_chat_e2e import _signed_in
 
+# Research and checks done recently: dated from today, so the 30-day freshness rule doesn't turn them stale as the calendar
+# moves on (these tests were written on 26 Oct and began failing a month later)
+from datetime import datetime as _dt, timedelta as _td, timezone as _tz  # noqa: E402
+DAY = (_dt.now(_tz.utc) - _td(days=2)).date().isoformat()
+DAY_BEFORE = (_dt.now(_tz.utc) - _td(days=3)).date().isoformat()
+
 
 def _records(env, who, monkeypatch):
     d = _signed_in(env, who, monkeypatch)
@@ -15,7 +21,7 @@ def _records(env, who, monkeypatch):
 
 def _ran(d, said, run_id="rr1"):
     """A "Do all for me" run for these answers, already reviewed."""
-    d.setdefault("research_runs", {})[run_id] = {"id": run_id, "goal": "more_customers", "status": "adopted", "answers": said, "created_at": "2026-10-26T10:00:00+00:00", "items": []}
+    d.setdefault("research_runs", {})[run_id] = {"id": run_id, "goal": "more_customers", "status": "adopted", "answers": said, "created_at": f"{DAY}T10:00:00+00:00", "items": []}
     return d
 
 
@@ -78,7 +84,7 @@ def test_research_already_run_stays_on_the_plan_when_it_opens_again(world, monke
     d = _records(env, who, monkeypatch)
     said = {"sell": "Monthly car wash", "customer": "Office managers in Abuja", "channel": "word_of_mouth", "goal": "10", "where": "Abuja", "price": "4000"}
     client.post("/businesses/A/quick-check/more_customers", json={"answers": said})
-    d.setdefault("research_runs", {})["rr1"] = {"id": "rr1", "goal": "more_customers", "status": "review", "answers": said, "created_at": "2026-10-26T10:00:00Z",
+    d.setdefault("research_runs", {})["rr1"] = {"id": "rr1", "goal": "more_customers", "status": "review", "answers": said, "created_at": f"{DAY}T10:00:00Z",
                                                 "items": [{"id": "i1", "topic": "channels", "kind": "researched", "value": "Flyers and social media", "sources": [{"url": "https://x"}]}]}
     last = client.get("/businesses/A/quick-check/more_customers").json()["last"]
     assert last["result"]["research"]["state"] == "review" and last["result"]["research"]["run_id"] == "rr1"      # never "Do all for me" again
@@ -91,7 +97,7 @@ def test_the_plan_is_there_with_steps_and_words_ready_to_send(world, monkeypatch
     d = _records(env, who, monkeypatch)
     d["workspace_profile"]["company_name"] = "E2E Car Wash Abuja"
     said = {"sell": "Monthly car wash", "customer": "office workers", "channel": "none", "goal": "5", "where": "Abuja", "price": "4000"}
-    d.setdefault("research_runs", {})["rr1"] = {"id": "rr1", "goal": "more_customers", "status": "adopted", "answers": said, "created_at": "2026-10-26T10:00:00Z",
+    d.setdefault("research_runs", {})["rr1"] = {"id": "rr1", "goal": "more_customers", "status": "adopted", "answers": said, "created_at": f"{DAY}T10:00:00Z",
                                                 "items": [{"id": "i1", "topic": "channels", "kind": "researched", "decision": "accepted", "value": "Flyers and Facebook pages", "sources": [{"url": "https://x"}]}]}
     client.post("/businesses/A/quick-check/more_customers", json={"answers": said})
     result = client.get("/businesses/A/quick-check/more_customers").json()["last"]["result"]
@@ -138,10 +144,10 @@ def test_no_plan_before_do_all_for_me_for_these_answers(world, monkeypatch):
     client.post("/businesses/A/quick-check/more_customers", json={"answers": said})
     result = client.get("/businesses/A/quick-check/more_customers").json()["last"]["result"]
     assert "plan" not in result and "to" not in next(b for b in result["blockers"] if b["key"] == "channel")
-    d.setdefault("research_runs", {})["old"] = {"id": "old", "goal": "more_customers", "status": "adopted", "created_at": "2026-10-26T09:00:00+00:00",
+    d.setdefault("research_runs", {})["old"] = {"id": "old", "goal": "more_customers", "status": "adopted", "created_at": f"{DAY}T09:00:00+00:00",
                                                 "answers": {**said, "customer": "car owners", "channel": "word_of_mouth"}, "items": []}
     assert "plan" not in client.get("/businesses/A/quick-check/more_customers").json()["last"]["result"]      # an earlier request's
-    d["research_runs"]["new"] = {"id": "new", "goal": "more_customers", "status": "adopted", "created_at": "2026-10-26T11:00:00+00:00", "answers": said, "items": []}
+    d["research_runs"]["new"] = {"id": "new", "goal": "more_customers", "status": "adopted", "created_at": f"{DAY}T11:00:00+00:00", "answers": said, "items": []}
     plan = client.get("/businesses/A/quick-check/more_customers").json()["last"]["result"]["plan"]
     assert plan["goal"] == "Your goal: 10 new customers in 3 months, about 1 a week."
 
@@ -152,10 +158,10 @@ def test_every_do_all_run_and_free_check_is_in_the_agent_centre_history(world, m
     env, store, client, who = world
     d = _records(env, who, monkeypatch)
     d.setdefault("research_runs", {}).update({
-        "c1": {"id": "c1", "goal": "more_customers", "status": "adopted", "created_at": "2026-10-26T10:00:00+00:00", "findings": 3, "charged": 30, "items": []},
-        "c2": {"id": "c2", "goal": "more_customers", "status": "review", "created_at": "2026-10-26T11:00:00+00:00", "findings": 1, "charged": 10, "items": []},
-        "f1": {"id": "f1", "goal": "need_funding", "case_id": "case9", "status": "review", "created_at": "2026-10-25T09:00:00+00:00", "findings": 2, "charged": 20, "items": []}})
-    d["quick_check_answers"] = {"business_risks": {"at": "2026-10-26T08:00:00+00:00", "answers": {}, "result": {"headline": "2 risks to act on."}}}
+        "c1": {"id": "c1", "goal": "more_customers", "status": "adopted", "created_at": f"{DAY}T10:00:00+00:00", "findings": 3, "charged": 30, "items": []},
+        "c2": {"id": "c2", "goal": "more_customers", "status": "review", "created_at": f"{DAY}T11:00:00+00:00", "findings": 1, "charged": 10, "items": []},
+        "f1": {"id": "f1", "goal": "need_funding", "case_id": "case9", "status": "review", "created_at": f"{DAY_BEFORE}T09:00:00+00:00", "findings": 2, "charged": 20, "items": []}})
+    d["quick_check_answers"] = {"business_risks": {"at": f"{DAY}T08:00:00+00:00", "answers": {}, "result": {"headline": "2 risks to act on."}}}
     rows = client.get("/businesses/A/workflow-runs?bucket=history").json()["items"]
     mine = {r["id"]: r for r in rows if r.get("kind") == "research"}
     assert mine["research:c1"]["summary"] == "3 findings · 30 credits · Replaced by a newer run"

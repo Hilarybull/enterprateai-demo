@@ -1073,6 +1073,8 @@ class Orchestrator:
                 about = await self._about_for_price(req)
                 return {"kind": "needs_confirmation", "reason_codes": ["price_confirmation_required"], "capability": capability,
                         "params": req.params or {}, "price": price, "balance": balance,
+                        # The owner's own request, kept so a "yes" starts exactly what they asked for, in its conversation
+                        "request": {"text": req.raw_input, "history": list(req.history or [])},
                         "message": agent_config.price_sentence(agent_config.ACTION_NAME.get(capability, wf.title), price, balance,
                                                                about=about, reader=(req.params or {}).get("purpose"))}
 

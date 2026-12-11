@@ -47,8 +47,9 @@ def test_available_tenders_use_full_shared_index_count_and_unfiltered_internal_l
     assert "18 Dec 2026, 12:00 UK time" in result["message"]
     assert "index" not in result["message"] and "out of date" not in result["message"]
     assert "find-tender.service.gov.uk" not in result["message"]
-    assert "q" not in parse_qs(urlparse(result["actions"][0]["to"]).query)
-    assert result["actions"][1]["to"] == "/marketplace?tab=tenders&tender=process%3Alot%3A1"
+    links = [a["to"] for a in result["actions"] if a.get("to")]      # a "View available tenders" chat button comes first since 30 Nov
+    assert "q" not in parse_qs(urlparse(links[0]).query)
+    assert links[1] == "/marketplace?tab=tenders&tender=process%3Alot%3A1"
 
 
 def test_business_questions_use_the_dashboard_matching_service(monkeypatch):

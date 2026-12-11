@@ -245,3 +245,22 @@ def test_stop_cancels_pending_work_and_cannot_overwrite_the_stopped_result():
         saved = await reply_jobs.status(orch, user, "business", result["job_id"])
         assert saved["state"] == "failed" and saved["message"] == "Stopped at your request."
     asyncio.run(scenario())
+
+
+def test_stop_after_completion_leaves_the_finished_reply_available():
+    async def scenario():
+        orch, user = world()
+        request = AgentRequestIn(
+            business_id="business", text="Draft this", client_request_id="done", defer_reply=True,
+        )
+
+        async def handler(*args):
+            return {"kind": "answer", "message": "Ready"}
+
+        job = await reply_jobs.start(orch, user, request, handler)
+        await reply_jobs.drain()
+        assert await reply_jobs.stop(orch, user, "business", "done") == {"state": "complete"}
+        saved = await reply_jobs.status(orch, user, "business", job["job_id"])
+        assert saved["result"]["message"] == "Ready"
+
+    asyncio.run(scenario())

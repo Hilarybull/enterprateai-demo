@@ -12,7 +12,7 @@ import { NextSteps, StatusLine as ResultStatus, stepsOf } from "../components/Re
 import { launchCaseSteps, openLaunchSteps } from "../lib/launchSteps";
 import { caseSteps, sectionCounts } from "../lib/caseSteps";
 import { toast, withToast } from "../lib/toast";
-import { relatedReady, relatedServices } from "../lib/related";
+import { READINESS_TARGET, relatedReady, relatedServices } from "../lib/related";
 import { FundingOptions, PackStrip, RelatedCards, ResearchFindings, fundingOptions, researchFindings } from "../components/readiness/CaseOverview";
 import { useApplyResearch } from "../components/ResultSummary";
 import NewNeedPrompt from "../components/readiness/NewNeedPrompt";
@@ -1252,7 +1252,7 @@ function SubjectDetail({ businessId, feature, subjectId }) {
         )}
         {tab === "overview" && (
           <div className="space-y-4" data-case-overview>
-            {!checking && sm.classification && sm.classification !== "ready" && Number(heroScore) >= 75 && sm.not_ready_why && (
+            {!checking && sm.classification && sm.classification !== "ready" && Number(heroScore) >= READINESS_TARGET && sm.not_ready_why && (
               <p className="text-[13px] font-medium text-amber-800 dark:text-amber-300" data-not-ready-why>{sm.not_ready_why}</p>
             )}
             {overview === undefined || (overview?._failed && ownSteps?.steps?.length) ? (
@@ -1326,8 +1326,8 @@ function SubjectDetail({ businessId, feature, subjectId }) {
                 onSave={(f) => optionApplier.apply(f.id, { decision: "accept", pressed: true })}
                 onHide={(f) => optionApplier.apply(f.id, { decision: "reject" })} />
             )}
-            {relatedReady(subject.summary, 75, heroScore) && !checking && (
-              // At 75 or above, always (the owner, 23 Oct: "what of the recommended next features"): related services as cards
+            {relatedReady(subject.summary, READINESS_TARGET, heroScore) && !checking && (
+              // Offer related services when the score reaches the readiness target.
               // (F-8), never waiting on this need's research
               <RelatedCards items={relatedServices({ feature, subject, packLocked }).filter((r) => r.key !== "pack")} />
             )}

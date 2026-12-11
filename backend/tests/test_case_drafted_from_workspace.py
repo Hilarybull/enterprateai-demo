@@ -31,12 +31,25 @@ def test_the_profile_fills_the_market_fields_for_free():
     assert prov["market.differentiation"]["source"] == "your workspace profile"
 
 
-def test_the_run_drafts_from_the_workspace_facts_and_keeps_only_its_fields():
-    model = Model('{"fields": {"market.acquisition_owner": "The founder", "market.acquisition_cost": "About ₦50,000 a month on Instagram ads",'
-                  ' "traction.summary": null, "made.up": "x"}}')
-    out = asyncio.run(research.draft_case_fields(model, "need_funding", research.workspace_facts(DATA, {"amount": 5000000}, {}, [])))
-    # A cost not on record is never drafted: it is asked (the owner, 28 Oct: "Drafts must not invent figures")
+def test_the_run_drafts_from_the_workspace_facts_and_keeps_only_its_fields(monkeypatch):
+    from app.modules.agent import readiness_policy
+    reply = ('{"fields": {"market.acquisition_owner": "The founder", "market.acquisition_cost": "About ₦50,000 a month on Instagram ads",'
+             ' "traction.summary": null, "made.up": "x"}}')
+    facts = research.workspace_facts(DATA, {"amount": 5000000}, {}, [])
+
+    async def policy(mode):
+        return {"suggestions_enabled": True, "drafting_mode": mode}
+    # Records only (the superadmin's policy since 30 Nov): a cost not on record is never drafted, it is asked (28 Oct: "Drafts
+    # must not invent figures"); a field that isn't the case's, or is empty, is never kept
+    monkeypatch.setattr(readiness_policy, "load", lambda: policy("records_only"))
+    model = Model(reply)
+    out = asyncio.run(research.draft_case_fields(model, "need_funding", facts))
     assert out == {"market.acquisition_owner": "The founder"}
+    # Labelled estimates (the default; the owner, 29 Oct: "fill them and bring for review"): the cost comes back as an estimate
+    # waiting for review, and still nothing outside the case's fields
+    monkeypatch.setattr(readiness_policy, "load", lambda: policy("labelled_estimates"))
+    out = asyncio.run(research.draft_case_fields(Model(reply), "need_funding", facts))
+    assert out["market.acquisition_owner"] == "The founder" and "market.acquisition_cost" in out and "made.up" not in out and "traction.summary" not in out
     assert "Waterless wash" in model.prompts[0]      # the facts it drafted from are the workspace's own
 
 
