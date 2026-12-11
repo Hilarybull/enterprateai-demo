@@ -192,7 +192,7 @@ def test_create_an_invoice_from_the_homepage_through_sign_in_to_a_draft_waiting_
     # A new visitor, no account: the task starts.
     s = client.post("/task-sessions", json={"key": "create_invoice", "entry_mode": "quick_task"}).json()
     assert s["state"] == "collecting_context" and s["next"] == "questions" and s["authenticated"] is False
-    assert s["resolution"]["start_capability"] == "new_invoice" and [q["key"] for q in s["questions"]] == ["customer", "customer_email", "item", "quantity", "amount", "vat_rate", "due_days"]
+    assert s["resolution"]["start_capability"] == "new_invoice" and [q["key"] for q in s["questions"]] == ["customer", "customer_email", "item", "quantity", "amount", "unit_cost", "vat_rate", "due_days"]      # unit_cost: stated (none), like the due date
     s = client.post(f"/task-sessions/{s['id']}/inputs", json={"answers": {"customer": "ABC Consulting Ltd", "item": "Website redesign", "amount": 1500,
                                                                                "customer_email": "accounts@abc.test", "vat_rate": 20}}).json()
     assert s["state"] == "awaiting_identity" and s["next"] == "identity" and s["missing"] == []
@@ -523,7 +523,7 @@ def test_a_task_started_from_the_homepage_is_carried_out_on_any_plan_and_charged
                "target_date": "2026-12-01", "owed": "some", "pressure": "late payers", "limit": "time", "description": "Bookkeeping for small firms",
                "problem": "month end takes too long", "purpose": "investors", "worry": "one big client", "top_share": "over_50", "runway": "3_6", "paid_on_time": "on_time", "key_person": "slows", "cash_in_bank": 400, "monthly_costs": 300, "item": "Consulting", "solution": "A website redesign",
                # the document questions (an invoice or a quotation asks these too)
-               "customer_email": "frank@example.test", "quantity": 1, "vat_rate": 0, "due_days": 14}
+               "customer_email": "frank@example.test", "quantity": 1, "vat_rate": 0, "due_days": 14, "unit_cost": 0}
     from app.modules.agent import config as _cfg
     for n, goal in enumerate(g for g in goals.GOALS if g.get("start") not in _cfg.PLAN_GATED_FROM_HOMEPAGE):      # the business plan is Starter (31 Oct)
         g = client.post("/task-sessions", json={"key": goal["key"]}).json()

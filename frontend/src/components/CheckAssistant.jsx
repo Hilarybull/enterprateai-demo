@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import ChatMessageInput from "./ChatMessageInput";
+import Markdown from "./agent/Markdown";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { DOES_IT, NEW_REQUEST, questionOf, useFollowRuns, agentErrorMessage, continueConversation, doesItFirst, getChat, getConversation, replyText, saveChat, submitAgentRequest } from "../lib/agent";
 import { apiRequest } from "../api/client";
@@ -320,7 +321,7 @@ export default function CheckAssistant({ businessId, topic, said: handed = "" })
             {/* its cards first, then its words, as in the case chats (the owner, 1 Nov) */}
             {(m.cards || []).filter((c) => c.type === "check_result").map((c, j) => <ResultCard key={j} result={c.result} />)}
             {(m.cards || []).filter((c) => c.type === "check_card").map((c, j) => <CheckCard key={`k${j}`} card={c.card} />)}
-            <p className="max-w-[90%] whitespace-pre-line rounded-2xl bg-slate-100 px-4 py-3 text-[15px] text-slate-800 dark:bg-slate-800 dark:text-slate-100">{m.content}</p>
+            <div className="max-w-[90%] rounded-2xl bg-slate-100 px-4 py-3 text-[15px] text-slate-800 dark:bg-slate-800 dark:text-slate-100"><Markdown text={m.content} /></div>
             {m.follow && !m.follow.done && <p className="text-[12.5px] font-medium text-brand-700" role="status" data-run-following>Working on it…</p>}
             {found.current[i] && <div data-card="research">{found.current[i]}</div>}
             {((m.links || []).length > 0 || (m.prompts || []).length > 0) && (

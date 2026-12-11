@@ -26,6 +26,7 @@ def test_reading_the_same_enquiry_again_is_not_charged_again():
     model = Model()
     env.orch.rt.classifier = model
     r = env.submit(text="Prepare a quotation for ABC Ltd for 3 deep cleans of their office")["run"]
+    before = model.calls      # starting the quotation reads its own request's items once; what follows is the enquiry's reading
     text = "Hello, could you help us with something for our offices next month?"
     for _ in range(3):      # the task carries on three times after three answers: each time it reads the enquiry again
         ctx = Ctx(orch=env.orch, run=r, wf=WORKFLOWS["enquiry_to_quote"], actor=env.actor() if hasattr(env, "actor") else None,
@@ -35,9 +36,9 @@ def test_reading_the_same_enquiry_again_is_not_charged_again():
         assert run(ctx.extract_items(text)) == [{"name": "Office deep clean", "quantity": 3}]
     # QA E7: for a quotation the reading is part of its advertised price, so it is never charged on top...
     assert [c for c in env.meter.charges if c[1] == "agent_classify"] == []
-    assert model.calls == 2                                                 # ...and it is still read once: sorted once and its items read once, then reused
+    assert model.calls - before == 2                                        # ...and it is still read once: sorted once and its items read once, then reused
     run(ctx.extract_items("A different enquiry about a kitchen refit"))      # different words are a new reading, still not charged
-    assert model.calls == 3 and [c for c in env.meter.charges if c[1] == "agent_classify"] == []
+    assert model.calls - before == 3 and [c for c in env.meter.charges if c[1] == "agent_classify"] == []
 
 
 def test_e7_a_quotation_from_a_pasted_enquiry_costs_what_it_said():

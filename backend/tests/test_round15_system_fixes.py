@@ -67,9 +67,11 @@ def test_a_new_launch_plan_is_asked_for_then_made_even_with_no_model(world, monk
 
 def test_traction_is_what_the_records_show_never_an_earlier_claim():
     # QA 30 Oct: "4 regular customers, about £1,200 a month" in the funding recap beside one customer and £450 all time
+    from datetime import date, timedelta
     from app.modules.agent import first_value
+    paid = (date.today() - timedelta(days=10)).isoformat()      # a recent payment: dated from today, so the test doesn't age
     data = {"workspace_profile": {"country": "United Kingdom"}, "financials": {"invoices": [
-        {"id": "i1", "invoice_number": "INV-1", "status": "paid", "total_amount": 450, "paid_at": "2026-10-20", "customer_name": "Delta Offices", "currency": "GBP"}]}}
+        {"id": "i1", "invoice_number": "INV-1", "status": "paid", "total_amount": 450, "paid_at": paid, "customer_name": "Delta Offices", "currency": "GBP"}]}}
     said = first_value.records_traction(data)
     assert said == "1 paying customer on record, £450 all time"
     assert first_value.records_traction({}) == ""

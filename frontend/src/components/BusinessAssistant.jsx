@@ -10,6 +10,7 @@ import { DOES_IT, NEW_REQUEST, cardsToShow, agentErrorMessage, approveAction, do
 import { apiRequest } from "../api/client";
 import ReadinessProgress from "./agent/ReadinessProgress";
 import ThinkingProgress from "./agent/ThinkingProgress";
+import Markdown from "./agent/Markdown";
 import ReadinessTasks from "./agent/ReadinessTasks";
 import {relatedServices} from "../lib/readinessApprovalReply";
 import FundingOptions from "./agent/FundingOptions";
@@ -1215,7 +1216,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
             <div className="flex items-start gap-2 sm:gap-3">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-50 sm:h-10 sm:w-10 dark:bg-brand-950/40"><Spark /></span>
               <div className={`min-w-0 ${message.check ? "flex-1" : ""}`}>
-                {message.content && <p className={`${bubble} bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-100`}><Rich text={message.content} /></p>}
+                {message.content && <div className={`${bubble.replace("whitespace-pre-wrap ", "")} bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-100`}><Rich text={message.content} /></div>}
                 {message.content ? <ReplyTools text={message.content} at={message.at} /> : message.at && <span className="mt-1 block text-[12px] text-slate-500">{clock(message.at)}</span>}
                 {message.recoverReply && <button type="button" disabled={loading} onClick={() => pickUpReply(bizId,message.replyJob)} className="mt-2 min-h-11 rounded-lg border border-brand-300 px-3 py-2 text-sm font-semibold text-brand-700 disabled:opacity-50">Check reply</button>}
                 {message.retryText && <button type="button" disabled={loading} onClick={() => { setInput(message.retryText); inputRef.current?.focus(); }} className="mt-2 min-h-11 rounded-lg border border-brand-300 px-3 py-2 text-sm font-semibold text-brand-700 disabled:opacity-50">Edit and retry</button>}
@@ -1279,12 +1280,13 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   );
 }
 
-/** A reply's words, with what the Agent put in **bold** shown bold; everything else as written (never read as HTML). */
+/** A reply laid out as a business document: headings, lists, tables and emphasis (never read as HTML). */
 export function Rich({ text }) {
-  const parts = String(text || "").split(/\*\*(.+?)\*\*/g);
-  return <>{parts.map((part, i) => (i % 2 ? <strong key={i} className="font-semibold text-slate-900 dark:text-white">{part}</strong> : part))}</>;
+  return <Markdown text={text} />;
 }
-const plain = (text) => String(text || "").replace(/\*\*(.+?)\*\*/g, "$1");
+// Copied or read aloud: the words without layout marks
+const plain = (text) => String(text || "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^\s*#{1,4}\s+/gm, "").replace(/^\s*\|?\s*:?-{2,}.*$/gm, "")
+  .replace(/^\s*\|(.*)\|\s*$/gm, (_m, row) => row.split("|").map((c) => c.trim()).join("  ")).replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
 
 /** Under a reply: copy it, hear it read aloud, and when it was said (the owner, 12 Nov: "some nice response like this"). */
 function ReplyTools({ text, at }) {

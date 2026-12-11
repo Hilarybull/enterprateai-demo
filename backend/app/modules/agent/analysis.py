@@ -352,9 +352,18 @@ def risk_register(data: dict, answers: dict | None = None, today: date | None = 
     if not risks:
         head = "From your records I can't see a significant risk right now."
     else:
-        head = f"Your biggest business risks, from your records, most serious first ({len(risks)} found):"
-    lines = [f"{i}. **{r['title']}** ({word[r['level']]}): {r['impact']}. What to do: {r['action']}" for i, r in enumerate(risks, 1)]
+        head = (f"Your records show **{len(risks)} risk{'s' if len(risks) != 1 else ''}** to the business"
+                + (", most serious first:" if len(risks) > 1 else ":"))
+    lines = [f"{i}. **{r['title']}** ({word[r['level']].lower()} risk): {r['impact'][:1].upper() + r['impact'][1:]}.\n   *What to do:* {r['action']}"
+             for i, r in enumerate(risks, 1)]
     tail = ("\n\nNot assessed, because it isn't on record: " + "; ".join(unknown) + ".") if unknown else ""
+    offer = {"concentration": "show you what losing that customer would mean and how to replace them",
+             "late_payment": "draft the payment reminders for your approval", "survival": "show you the steps to cover what's due",
+             "loss": "find the costs to cut and the price that fixes it", "runway": "work out how much reserve you need and how to build it",
+             "margin": "review your prices and delivery costs", "few_customers": "help you find more customers",
+             "key_person": "help you write down how the main work is done"}
+    if risks and risks[0]["key"] in offer:
+        tail += f"\n\nShall I start with the first? I can {offer[risks[0]['key']]}."
     status = "answered" if risks or not unknown else "needs_input"
     message = head + ("\n\n" + "\n".join(lines) if lines else "") + tail
     if status == "needs_input":

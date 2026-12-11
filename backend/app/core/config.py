@@ -117,11 +117,13 @@ class Settings(BaseSettings):
     claude_api_key: str | None = Field(default=None, validation_alias=AliasChoices("CLAUDE_API_KEY", "ANTHROPIC_API_KEY"))
     # Use a stable, explicit model id by default to avoid provider-side "Not Found"
     # errors when aliases like "*-latest" are not supported for an API key.
-    claude_model: str = Field(default="claude-3-5-sonnet-20240620", validation_alias=AliasChoices("CLAUDE_MODEL",))
+    claude_model: str = Field(default="claude-opus-5-5", validation_alias=AliasChoices("CLAUDE_MODEL",))      # was a retired 2024 model
     # The one Agent conversation (31 Oct): on for every workspace when true; off, a workspace can still turn it on in its settings
     agent_conductor: bool = Field(default=False, validation_alias=AliasChoices("AGENT_CONDUCTOR",))
     # Claude model behind the one Agent conversation (chat_agent.py); OpenAI is its backup
     agent_model: str = Field(default="claude-opus-5-5", validation_alias=AliasChoices("AGENT_MODEL",))
+    # How much the Agent thinks before it answers: "medium" gives considered, well-written replies (low was terse)
+    agent_effort: str = Field(default="medium", validation_alias=AliasChoices("AGENT_EFFORT",))
     # The backup when Claude can't answer; empty means OPENAI_MODEL
     agent_openai_model: str | None = Field(default=None, validation_alias=AliasChoices("AGENT_OPENAI_MODEL",))
     gemini_api_key: str | None = Field(default=None, validation_alias=AliasChoices("GEMINI_API_KEY",))

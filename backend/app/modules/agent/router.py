@@ -1151,7 +1151,9 @@ async def submit_request(body: AgentRequestIn, user=Depends(get_current_user)):
             from app.modules.agent import coordinator
             coordinated = await coordinator.maybe_handle(get_orchestrator(), user, body, known)
             if coordinated is not None:
-                return _result(coordinated)
+                # Written up in the Agent's own voice when an AI provider is set up; the figures are checked in code (voice.py)
+                from app.modules.agent import voice
+                return _result(await voice.polish(get_orchestrator(), user, body.business_id, coordinated, body.text))
         from app.modules.agent import procurement
         if procurement.should_route(body, conductor._thread(known, user["id"])):
             return _result(await procurement.run(get_orchestrator(), user, body, known))
@@ -1476,7 +1478,14 @@ async def _converse(user: dict, body: AgentRequestIn) -> dict:
     history = [{"role": getattr(t, "role", None) or (t.get("role") if isinstance(t, dict) else ""),
                 "content": getattr(t, "content", None) or (t.get("content") if isinstance(t, dict) else "")}
                for t in (body.history or [])[-18:]]
-    social = social_reply(body.text, history)
+    found = None
+    if body.business_id:
+        try:      # what needs the owner, so a greeting leads with it (attention.py)
+            from app.modules.agent import attention
+            found = await attention.for_owner(get_orchestrator(), user, body.business_id)
+        except Exception:      # noqa: BLE001 - a plain greeting then
+            found = None
+    social = social_reply(body.text, history, found)
     if social:
         return {"kind": "answer", "message": social, "actions": [], "conversational": True}
     from app.modules.business_assistant.schemas import BusinessAssistantChatRequest

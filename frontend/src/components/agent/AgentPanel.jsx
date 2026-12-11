@@ -1,4 +1,5 @@
 import { useWorkspaceStore } from "../../store/workspace";
+import Markdown from "./Markdown";
 import { useAuthStore } from "../../store/auth";
 import { briefingOf, firstNameOf, getGreeting, workspaceNameOf } from "../../lib/greeting";
 import FirstResultPanel, { UndoToast } from "../FirstResultPanel";
@@ -539,11 +540,13 @@ export default function AgentPanel({ businessId, summary, onChanged, paused = fa
             : reply.tone === "plan" ? "border-brand-200 bg-brand-50 text-slate-800 dark:border-brand-800 dark:bg-brand-900/20 dark:text-slate-100"
             : reply.tone === "indigo" ? "border-indigo-200 bg-indigo-50 text-indigo-900"
             : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"}`}>
-          <p className={`whitespace-pre-wrap ${reply.card ? "flex items-start gap-2 font-semibold" : ""}`}>
-            {reply.working && <span className="mr-2 inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-300 border-t-indigo-600 align-[-2px]" aria-hidden="true" />}
-            {reply.card === "plan" && <span className="mt-0.5 text-brand-600"><LockMark /></span>}
-            {reply.text}
-          </p>
+          {reply.working || reply.card ? (
+            <p className={`whitespace-pre-wrap ${reply.card ? "flex items-start gap-2 font-semibold" : ""}`}>
+              {reply.working && <span className="mr-2 inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-300 border-t-indigo-600 align-[-2px]" aria-hidden="true" />}
+              {reply.card === "plan" && <span className="mt-0.5 text-brand-600"><LockMark /></span>}
+              {reply.text}
+            </p>
+          ) : <Markdown text={reply.text} className="text-sm" />}
           {reply.detail && <p className="mt-1 text-[13px]" data-blocked-detail>{reply.detail}</p>}
           {reply.check && businessId && (
             <div className="mt-3 text-left" data-agent-check={reply.check.goalKey}>

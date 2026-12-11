@@ -79,6 +79,17 @@ def gross_margin(data: dict) -> dict | None:
             "basis": f"the price and delivery cost of {len(known)} catalogue item{'s' if len(known) != 1 else ''}"}
 
 
+def _and(words: list[str], joiner: str = "and") -> str:
+    """"a", "a and b", "a, b and c" (or "or", after "no")."""
+    words = [w for w in words if w]
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + f" {joiner} " + words[-1] if words else ""
+
+
+def _day(iso) -> str:
+    d = bz.parse_day(iso)
+    return f"{d.day} {d.strftime('%b')}" if d else str(iso)
+
+
 def _number_field(key: str, label: str, hint: str = "") -> dict:
     return {"key": key, "label": label, "type": "number", "required": True, **({"hint": hint} if hint else {})}
 
@@ -96,9 +107,11 @@ def service_answer(data: dict, **_) -> dict:
     for p in items[:15]:
         price = _price(p)
         desc = str(p.get("description") or "").strip()
-        lines.append(f"- **{p.get('name')}**" + (f": {money(price)}" if price else "") + (f". {desc[:140]}" if desc else ""))
-    more = f"\n\nAnd {len(items) - 15} more in the catalogue." if len(items) > 15 else ""
-    return {"status": "answered", "message": "From your catalogue, this is what you offer:\n\n" + "\n".join(lines) + more,
+        lines.append(f"- **{p.get('name')}**, " + (money(price) if price else "no price set yet") + (f": {desc[:140].rstrip('.')}." if desc else ""))
+    more = f"\n\nThere are {len(items) - 15} more in your catalogue." if len(items) > 15 else ""
+    unpriced = sum(1 for p in items if not _price(p))
+    tail = (f"\n\n{unpriced} item{'s have' if unpriced != 1 else ' has'} no price yet; add one so I can quote it." if unpriced else "")
+    return {"status": "answered", "message": f"Here's what you offer, from your catalogue:\n\n" + "\n".join(lines) + more + tail,
             "data": {"items": len(items)}}
 
 
@@ -144,27 +157,31 @@ def record_gaps(data: dict, **_) -> dict:
     gaps: list[str] = []
     count = 0
     for c in customers:
-        missing = [label for key, label in (("email", "email"), ("phone_number", "phone"), ("address", "address")) if not str(c.get(key) or "").strip()]
+        missing = [label for key, label in (("email", "email address"), ("phone_number", "phone number"), ("address", "postal address")) if not str(c.get(key) or "").strip()]
         if missing:
             count += 1
             if len(gaps) < 12:
-                gaps.append(f"- Customer **{c.get('name')}**: no {', '.join(missing)}")
+                gaps.append(f"- **{c.get('name')}** (customer): no {_and(missing, 'or')}")
     for v in vendors:
         if not str(v.get("email") or "").strip():
             count += 1
             if len(gaps) < 12:
-                gaps.append(f"- Supplier **{v.get('name')}**: no email")
+                gaps.append(f"- **{v.get('name')}** (supplier): no email address")
     for p in products:
         missing = [w for w, ok in (("price", _price(p)), ("delivery cost", _cost(p) is not None)) if not ok]
         if missing:
             count += 1
             if len(gaps) < 12:
-                gaps.append(f"- Item **{p.get('name')}**: no {' or '.join(missing)}")
-    checked = f"I checked {len(customers)} customer{'s' if len(customers) != 1 else ''}, {len(vendors)} supplier{'s' if len(vendors) != 1 else ''} and {len(products)} catalogue item{'s' if len(products) != 1 else ''}."
+                gaps.append(f"- **{p.get('name')}** (catalogue item): no {_and(missing, 'or')}")
+    kinds = [x for x in (f"{len(customers)} customer{'s' if len(customers) != 1 else ''}" if customers else "",
+                          f"{len(vendors)} supplier{'s' if len(vendors) != 1 else ''}" if vendors else "",
+                          f"{len(products)} catalogue item{'s' if len(products) != 1 else ''}" if products else "") if x]
+    total = len(customers) + len(vendors) + len(products)
     if not count:
-        return {"status": "answered", "message": f"{checked} Every one has its main details filled in."}
-    return {"status": "answered", "message": f"{checked} {count} {'record has' if count == 1 else 'records have'} missing details:\n\n" + "\n".join(gaps)
-            + ("\n\nThere are more; open the records to see them all." if count > len(gaps) else ""),
+        return {"status": "answered", "message": f"All {total} of your records ({_and(kinds)}) have their main details filled in."}
+    return {"status": "answered", "message": f"**{count} of your {total} records** are missing details ({_and(kinds)} checked):\n\n" + "\n".join(gaps)
+            + ("\n\nThere are more; open your records to see them all." if count > len(gaps) else "")
+            + "\n\nComplete details mean invoices and reminders reach the right person first time.",
             "data": {"records_with_gaps": count}, "actions": [{"label": "Open customers", "to": "/catalogue?tab=customers"}]}
 
 
@@ -186,7 +203,8 @@ async def launch_checklist(orch, business_id: str, data: dict, **_) -> dict | No
     costs_known = bool((data.get("financials") or {}).get("expenses")) or bool(p.get("monthly_costs"))
     checks = [
         ("What you sell and its price", bool(priced), f"{len(priced)} priced item{'s' if len(priced) != 1 else ''} in your catalogue" if priced else "no priced items yet"),
-        ("Who your customers are", bool(cat.get("customers")), f"{len(cat.get('customers') or [])} customer(s) on record" if cat.get("customers") else "no customers on record yet"),
+        ("Who your customers are", bool(cat.get("customers")), (f"{len(cat.get('customers') or [])} customer{'s' if len(cat.get('customers') or []) != 1 else ''} on record")
+         if cat.get("customers") else "no customers on record yet"),
         ("Your running costs", costs_known, "costs recorded" if costs_known else "no costs recorded or planned"),
         ("Business registration", bool(p.get("company_number") or p.get("registration_number") or p.get("legal_structure")),
          "registration details on your profile" if (p.get("company_number") or p.get("registration_number") or p.get("legal_structure")) else "not on your profile"),
@@ -195,7 +213,8 @@ async def launch_checklist(orch, business_id: str, data: dict, **_) -> dict | No
     done = sum(1 for _n, ok, _d in checks if ok)
     lines = [f"- {'✓' if ok else '✗'} **{name}**: {detail}" for name, ok, detail in checks]
     return {"status": "answered",
-            "message": f"You don't have a launch plan yet, so here's a first launch checklist from what's on record: **{done} of {len(checks)}** in place.\n\n"
+            "message": f"Based on your records, **{done} of the {len(checks)} launch essentials** are in place. You don't have a launch plan yet, "
+                       "so this is a first checklist.\n\n"
                        + "\n".join(lines) + "\n\nInsurance, licences and permits for your sector aren't on record, so I haven't judged them. "
                        "I can set up a full launch plan and check it for free.",
             "data": {"in_place": done, "checked": len(checks)},
@@ -247,7 +266,8 @@ def health_check(data: dict, today: date, **_) -> dict:
     def add(area, rating, detail):
         areas.append((area, rating, detail))
     if rev:
-        add("Sales", "fair", f"{money(rev)} a month received ({f['sources'].get('revenue_monthly', 'your invoices')})")
+        months = f.get("revenue_months") or 3
+        add("Sales", "fair", f"{money(rev)} a month received, averaged over the last {months} month{'s' if months != 1 else ''}")
     else:
         add("Sales", "not assessed", "no money received on invoices in the last three months")
     if rev and costs:
@@ -258,7 +278,7 @@ def health_check(data: dict, today: date, **_) -> dict:
     if cash is not None and cash < 0:
         add("Cash", "weak", f"overdrawn by {money(-cash)} on your records")
     elif cash is not None and costs:
-        add("Cash", "strong" if (runway or 0) >= 6 else "fair" if (runway or 0) >= 3 else "weak", f"{money(cash)}, about {runway} months of costs")
+        add("Cash", "strong" if (runway or 0) >= 6 else "fair" if (runway or 0) >= 3 else "weak", f"{money(cash)}, enough for about {runway:g} months of costs")
     elif cash is not None:
         add("Cash", "not assessed", f"{money(cash)} on record but no costs to compare it with")
     else:
@@ -270,11 +290,11 @@ def health_check(data: dict, today: date, **_) -> dict:
         add("Getting paid", "not assessed", "no invoices on record")
     if f.get("top_share") is not None:
         share = f["top_share"]
-        add("Customer spread", "strong" if share < 25 else "fair" if share < 40 else "weak", f"your biggest customer, {f.get('top_customer')}, is {share:g}% of revenue")
+        add("Customer spread", "strong" if share < 25 else "fair" if share < 40 else "weak", f"{f.get('top_customer')}, your biggest customer, is {share:g}% of revenue")
     else:
         add("Customer spread", "not assessed", "no paid revenue by customer on record")
     if margin:
-        add("Margins", "strong" if margin["pct"] >= 50 else "fair" if margin["pct"] >= 25 else "weak", f"{margin['pct']:g}% average gross margin ({margin['basis']})")
+        add("Margins", "strong" if margin["pct"] >= 50 else "fair" if margin["pct"] >= 25 else "weak", f"{margin['pct']:g}% average gross margin, from {margin['basis']}")
     else:
         add("Margins", "not assessed", "no catalogue item has both a price and a delivery cost")
     try:      # survival risk over the next 13 weeks (survival.py), when there is something committed to pay
@@ -283,13 +303,14 @@ def health_check(data: dict, today: date, **_) -> dict:
         if sv.get("level") and (sv.get("data") or {}).get("money_out"):
             first = (sv.get("data") or {}).get("first_risk")
             add("Survival (next 13 weeks)", {"low": "strong", "medium": "fair", "high": "weak", "critical": "weak"}[sv["level"]],
-                f"{first['label']} on {first['date']} could be {money(first['short_by'])} short" if first
-                else "salaries and bills covered, even if customers pay late")
+                f"{first['label']} on {_day(first['date'])} could be {money(first['short_by'])} short" if first
+                else "salaries and bills are covered, even if customers pay late")
     except Exception:      # noqa: BLE001 - the rest of the health check still stands
         pass
     assessed = [a for a in areas if a[1] != "not assessed"]
     order = {"strong": 0, "fair": 1, "weak": 2}
-    lines = [f"- **{a}**: {r}. {d}" for a, r, d in areas]
+    table = ["| Area | Rating | What your records show |", "|---|---|---|"] + [f"| {a} | {r.capitalize()} | {d[:1].upper() + d[1:]} |" for a, r, d in areas]
+    lines = table
     if not assessed:
         return {"status": "needs_input", "message": "I can't give a health check yet: there are no sales, costs or payments on record to assess, and "
                                                     "I won't score what isn't there.\n\n" + "\n".join(lines)
@@ -298,8 +319,10 @@ def health_check(data: dict, today: date, **_) -> dict:
                 "data": {"assessed": 0}}
     best = sorted(assessed, key=lambda a: order[a[1]])[0]
     worst = sorted(assessed, key=lambda a: -order[a[1]])[0]
-    head = f"Health check from your records ({len(assessed)} of {len(areas)} areas could be assessed)."
-    summary = f" Strongest: **{best[0]}**. Weakest: **{worst[0]}**." if best != worst else ""
+    head = "Here's your business health check, from your records."
+    summary = (f" Your strongest area is **{best[0]}** and the one to work on first is **{worst[0]}**." if best != worst else "")
+    if len(assessed) < len(areas):
+        summary += f" I could assess {len(assessed)} of the {len(areas)} areas; the rest need more records."
     return {"status": "answered", "message": head + summary + "\n\n" + "\n".join(lines),
             "data": {"assessed": len(assessed), "areas": [{"area": a, "rating": r, "detail": d} for a, r, d in areas]}}
 

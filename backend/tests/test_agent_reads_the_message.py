@@ -15,6 +15,9 @@ TODAY = date(2026, 10, 7)      # a Wednesday
 
 def _world():
     env = _env()
+    for p in env.businesses["A"]["data"]["catalogue"]["products"]:      # its delivery cost on record (none): the invoice cost rule
+        if p.get("name") == "Bookkeeping":
+            p.update(unit_cost=0, cost_known=True)
     cat = env.businesses["A"]["data"]["catalogue"]
     cat["customers"] += [{"id": "cf", "name": "Frank", "email": "frank@frank.test"}, {"id": "ca", "name": "Aftred", "email": "a@aftred.test"},
                          {"id": "ct", "name": "QA Test Ltd", "email": "t@qa.test"}]
@@ -52,7 +55,13 @@ def _still_to_ask(fields):
 
 
 def _answer(env, r, answers):
-    return run(env.orch.provide_input(r["id"], OWNER, answers))
+    done = run(env.orch.provide_input(r["id"], OWNER, answers))
+    # The invoice cost rule (sales_costs.py, 30 Nov) then asks each new line's delivery cost: these tests answer "none", as
+    # test_quote_items_typed does; what they check is everything before it
+    fields = [f.get("key") or "" for f in (done.get("pending_question") or {}).get("fields") or []]
+    if fields and all(k.startswith(("unit_cost_", "vendor_")) for k in fields):
+        done = run(env.orch.provide_input(done["id"], OWNER, {k: 0 for k in fields if k.startswith("unit_cost_")}))
+    return done
 
 
 def _defaults(fields, **more):

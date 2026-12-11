@@ -22,7 +22,7 @@ from app.shared.llm.openai_client import ai_slot
 from app.shared.llm.usage import record_ai_usage
 
 logger = logging.getLogger(__name__)
-PROVIDER_SECONDS = 25
+PROVIDER_SECONDS = 50      # a considered reply can take longer than 25 s; the turn itself allows 60
 
 CLAUDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
@@ -108,7 +108,8 @@ async def _claude(system: str, items: list[dict], tools: list[dict], user_id: st
     import anthropic
     s = get_settings()
     args = dict(model=s.agent_model, max_tokens=16000, system=system, tools=tools, messages=claude_messages(items),
-                output_config={"effort": "low"}, cache_control={"type": "ephemeral"})
+                output_config={"effort": s.agent_effort if s.agent_effort in ("low", "medium", "high", "xhigh", "max") else "medium"},
+                cache_control={"type": "ephemeral"})
     async with ai_slot():
         try:
             # Refusal fallbacks on: a declined request is re-run on a fallback model by the server
@@ -121,7 +122,8 @@ async def _claude(system: str, items: list[dict], tools: list[dict], user_id: st
     await record_ai_usage(user_id=user_id, feature=feature, provider="claude", model=str(getattr(res, "model", s.agent_model)),
                           input_tokens=getattr(u, "input_tokens", 0), output_tokens=getattr(u, "output_tokens", 0),
                           request_id=getattr(res, "id", None))
-    text = " ".join(b.text for b in res.content if getattr(b, "type", "") == "text").strip()
+    # Paragraphs, lists and tables kept: text written around tool calls comes in several blocks
+    text = "\n\n".join(b.text.strip() for b in res.content if getattr(b, "type", "") == "text" and b.text.strip()).strip()
     calls = [Call(id=b.id, name=b.name, input=dict(b.input or {})) for b in res.content if getattr(b, "type", "") == "tool_use"]
     return Reply(text=text, calls=calls, provider="claude", model=str(getattr(res, "model", s.agent_model)),
                  refused=getattr(res, "stop_reason", "") == "refusal", raw={"provider": "claude", "content": res.content})

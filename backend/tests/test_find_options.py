@@ -8,8 +8,10 @@ def test_options_alone_are_planned_even_when_their_check_is_met():
     i = {"route": "loan", "amount": 25000000}
     ctx = {"sector": "car wash", "country": "Nigeria", "place": "Abuja", "currency": "NGN", "amount": "25 million NGN"}
     plan = research.priced_plan("need_funding", result, i, ctx, 60, {}, {}, ["materials"])
-    assert [t["topic"] for t in plan["topics"]] == ["route_loan"]      # the kind of funding chosen, nothing else
-    q = plan["topics"][0]["query"]
+    # Since 30 Nov "Find options" looks at every kind of funding, the chosen one included (research.priced_plan: an empty
+    # preferred route must not leave the owner with nothing)
+    assert {t["topic"] for t in plan["topics"]} == {"route_loan", "route_grant", "route_equity"}
+    q = next(t for t in plan["topics"] if t["topic"] == "route_loan")["query"]
     assert "car wash" in q and "25 million NGN" in q and "Nigeria" in q
 
 
