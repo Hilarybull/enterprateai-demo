@@ -1,4 +1,5 @@
 import UkDateInput from "../components/UkDateInput";
+import { invoiceOutstanding, isInvoiceOverdue, isIssuedUnpaid } from "../lib/invoiceMoney";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import Button from "../components/Button";
@@ -540,7 +541,7 @@ export default function FinancialsPage() {
   const archivedExpenses = useMemo(() => expenses.filter((e) => e.archived), [expenses]);
   const archivedContracts = useMemo(() => contracts.filter((c) => c.archived), [contracts]);
 
-  const invoicePendingCount = useMemo(() => activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "delivered").length, [activeInvoices]);
+  const invoicePendingCount = useMemo(() => activeInvoices.filter(isIssuedUnpaid).length, [activeInvoices]);
   const invoicePaidCount = useMemo(() => activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "paid").length, [activeInvoices]);
   const expensePendingCount = useMemo(() => activeExpenses.filter((e) => String(e.status || "").toLowerCase() === "pending").length, [activeExpenses]);
   const expensePaidCount = useMemo(() => activeExpenses.filter((e) => String(e.status || "").toLowerCase() === "paid").length, [activeExpenses]);
@@ -560,14 +561,12 @@ export default function FinancialsPage() {
     }
 
     const revenueInvs = activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "paid");
-    const deliveredInvs = activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "delivered");
+    // Every issued invoice not marked paid (sent, delivered, overdue ...): the same rule as Business Operations and the Agent.
+    const deliveredInvs = activeInvoices.filter(isIssuedUnpaid);
     const unpaidExps = activeExpenses.filter((e) => String(e.status || "").toLowerCase() !== "paid");
     const paidExps = activeExpenses.filter((e) => String(e.status || "").toLowerCase() === "paid");
     const today = new Date();
-    const overdueInvCount = activeInvoices.filter((i) => {
-      const st = String(i.status || "").toLowerCase();
-      return st !== "paid" && i.due_date && new Date(i.due_date) < today;
-    }).length;
+    const overdueInvCount = activeInvoices.filter((i) => isInvoiceOverdue(i, today)).length;
 
     // Helper: raw amount received for an invoice (in invoice's own currency)
     function receivedAmt(i) {
@@ -593,7 +592,7 @@ export default function FinancialsPage() {
 
     // Receivables = delivered invoices (full amount) + remaining balance on partially-paid invoices
     const partialInvs = revenueInvs.filter((i) => receivedAmt(i) < Number(i.total_amount || 0));
-    const pendingRec = deliveredInvs.reduce((s, i) => s + toWs(i.total_amount || i.subtotal_amount || 0, i.currency), 0)
+    const pendingRec = deliveredInvs.reduce((s, i) => s + toWs(invoiceOutstanding(i), i.currency), 0)
       + partialInvs.reduce((s, i) => s + toWs(Math.max(0, Number(i.total_amount || 0) - receivedAmt(i)), i.currency), 0);
 
     const pendingPay = unpaidExps.reduce((s, e) => s + toWs(e.price || e.total_amount || 0, e.currency), 0);
@@ -629,7 +628,7 @@ export default function FinancialsPage() {
       return rate != null ? Math.round(num * rate * 100) / 100 : num;
     }
     const paidInvs = activeInvoices.filter(i => String(i.status || "").toLowerCase() === "paid");
-    const deliveredInvs = activeInvoices.filter(i => String(i.status || "").toLowerCase() === "delivered");
+    const deliveredInvs = activeInvoices.filter(isIssuedUnpaid);
     const earnedInvs = [...paidInvs, ...deliveredInvs];
     const reportExpenses = activeExpenses;
     function dmc(items) {
@@ -2443,9 +2442,9 @@ th{text-transform:uppercase;letter-spacing:.05em;font-size:11px;color:#64748b;}
             { label: "Monthly run rate", value: formatMoney(overviewKpis.monthlyRev), sub: "from paid invoices", tone: "emerald", type: "invoices-paid", items: activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "paid") },
             { label: "Cash", value: formatMoney(overviewKpis.cashBalance), sub: "paid in − paid out", tone: overviewKpis.cashBalance >= 0 ? "emerald" : "rose", type: "invoices-paid", items: activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "paid") },
             { label: "Cost of Sales", value: formatMoney(overviewKpis.paidCoS), sub: "from paid invoices", tone: overviewKpis.paidCoS > 0 ? "amber" : "slate", type: "invoices-paid", items: activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "paid") },
-            { label: "Receivables", value: formatMoney(overviewKpis.pendingRec), sub: `${activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "delivered").length} delivered · ${activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "paid" && i.payment_type === "partial").length} partial`, tone: overviewKpis.pendingRec > 0 ? "amber" : "slate", type: "invoices-unpaid", items: activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "delivered" || (String(i.status || "").toLowerCase() === "paid" && i.payment_type === "partial")) },
+            { label: "Receivables", value: formatMoney(overviewKpis.pendingRec), sub: `${activeInvoices.filter((i) => isIssuedUnpaid(i) && invoiceOutstanding(i) > 0).length} unpaid · ${activeInvoices.filter((i) => String(i.status || "").toLowerCase() === "paid" && i.payment_type === "partial").length} partial`, tone: overviewKpis.pendingRec > 0 ? "amber" : "slate", type: "invoices-unpaid", items: activeInvoices.filter((i) => invoiceOutstanding(i) > 0) },
             { label: "Pending payables", value: formatMoney(overviewKpis.pendingPay), sub: `${expensePendingCount} unpaid expense${expensePendingCount !== 1 ? "s" : ""}`, tone: overviewKpis.pendingPay > 0 ? "rose" : "slate", type: "expenses-unpaid", items: activeExpenses.filter((e) => String(e.status || "").toLowerCase() !== "paid") },
-            { label: "Overdue invoices", value: overviewKpis.overdueInvCount, sub: overviewKpis.overdueInvCount > 0 ? "require immediate action" : "all within terms", tone: overviewKpis.overdueInvCount > 0 ? "rose" : "emerald", type: "invoices-overdue", items: activeInvoices.filter((i) => String(i.status || "").toLowerCase() !== "paid" && i.due_date && new Date(i.due_date) < new Date()) },
+            { label: "Overdue invoices", value: overviewKpis.overdueInvCount, sub: overviewKpis.overdueInvCount > 0 ? "require immediate action" : "all within terms", tone: overviewKpis.overdueInvCount > 0 ? "rose" : "emerald", type: "invoices-overdue", items: activeInvoices.filter((i) => isInvoiceOverdue(i)) },
           ].map((kpi) => {
             const isOpen = overviewDrill?.type === kpi.type;
             return (
@@ -4617,7 +4616,7 @@ th{text-transform:uppercase;letter-spacing:.05em;font-size:11px;color:#64748b;}
           return Math.max(1, s.size);
         }
         const expMonths = _dmc(reportExpenses);
-        const deliveredInvsOv = activeInvoices.filter(i => String(i.status || "").toLowerCase() === "delivered");
+        const deliveredInvsOv = activeInvoices.filter(isIssuedUnpaid);
         const earnedInvsOv = [...revenueInvs, ...deliveredInvsOv];
         const totalRevenue = revenueInvs.reduce((s, i) => s + Number(i.total_amount || 0), 0);
         const totalCos = revenueInvs.reduce((s, i) => s + Number(i.cost_of_sales || 0), 0);

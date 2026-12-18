@@ -525,8 +525,12 @@ export function useTaskFlow({ say, onChanged, onDetails, inline = false, onQuest
     // Still running: say so in place and look again shortly.
     if (tries >= MAX_POLLS) return settle({ tone: "indigo", text: "Still working on it. The result will appear on the Agent card.", runId: run.id });
     setWorking(true);
-    setDoing(workingText(run));
-    tell({ tone: "indigo", text: workingText(run), working: true, runId: run.id });
+    // QA 18 Dec (defect 8): never silent. Past a minute the owner is told it is taking longer, and that the result will
+    // appear here (it is also kept in Tasks)
+    const slow = tries >= Math.ceil(60000 / POLL_MS);
+    const text = slow ? `${workingText(run).replace(/…$/, "")}. This is taking longer than usual: I'm still on it, and the result will appear here and in your Tasks.` : workingText(run);
+    setDoing(text);
+    tell({ tone: "indigo", text, working: true, runId: run.id });
     timer.current = setTimeout(async () => {
       let next = run;
       try { next = (await getRun(run.id))?.run || run; } catch { /* look again next time */ }
@@ -563,9 +567,16 @@ export function useTaskFlow({ say, onChanged, onDetails, inline = false, onQuest
     setError("");
     try {
       setDoing(WORKING_TEXT);
+      // QA 18 Dec (defect 8): said at once, before the server answers, so the chat is never silent after an answer
+      if (inline) tell({ tone: "indigo", text: WORKING_TEXT, working: true, runId: run.id });
       const res = await answerRun(run.id, values, true);      // carried on by the server; watched here step by step
       await follow(res?.run);
     } catch (e) {
+      if (e?.code === "TIMEOUT" || e?.code === "NETWORK_ERROR") {
+        // QA 18 Dec (defect 8): the answer may well have arrived; the task is watched rather than the owner left in silence
+        try { const now = (await getRun(run.id))?.run; const keys = (r) => JSON.stringify((r?.pending_question?.fields || []).map((f) => f.key));
+          if (now && (now.status !== "running" || keys(now) !== keys(run))) { await follow(now); return; } } catch { /* said below */ }
+      }
       answeredIn.current[run.id] = before;      // refused: the same questions are still being asked
       const message=agentErrorMessage(e, "That answer couldn't be saved. Please try again; your previous answers are kept.");
       setError(message);

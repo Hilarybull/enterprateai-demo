@@ -1,4 +1,5 @@
 import { foreignOf, isoOf as fxIsoOf, pinnedRate, useFxRates } from "../lib/fx";
+import { invoiceOutstanding, isIssuedUnpaid } from "../lib/invoiceMoney";
 import { reviewInChat } from "../components/BusinessAssistant";
 import { latestOf, openOf, useFirstResult } from "../components/FirstValueCard";
 import { compactFigure, isFigure } from "../lib/figures";
@@ -393,7 +394,8 @@ export default function DashboardPage() {
     const rawAmt = r => Number(r?.total_amount || r?.subtotal_amount || 0);
 
     const paidInvs = (snapshot.invoices || []).filter(i => String(i.status || "").toLowerCase() === "paid");
-    const deliveredInvs = (snapshot.invoices || []).filter(i => String(i.status || "").toLowerCase() === "delivered");
+    // Every issued invoice not marked paid (sent, delivered, overdue ...), the same rule as Business Operations and the Agent.
+    const deliveredInvs = (snapshot.invoices || []).filter(isIssuedUnpaid);
     const allExps = snapshot.expenses || [];
     const paidExps = allExps.filter(e => String(e.status || "").toLowerCase() === "paid");
 
@@ -416,7 +418,7 @@ export default function DashboardPage() {
       .filter(i => actualReceived(i) < rawAmt(i))
       .reduce((s, i) => s + toWs(Math.max(0, rawAmt(i) - actualReceived(i)), i.currency, i), 0);
     const deliveredTotal = deliveredInvs.reduce((s, i) => s + toWs(rawAmt(i), i.currency, i), 0);
-    const receivables = deliveredTotal + partialRemaining;
+    const receivables = deliveredInvs.reduce((s, i) => s + toWs(invoiceOutstanding(i), i.currency, i), 0) + partialRemaining;
     const paidFullTotal = paidInvs.reduce((s, i) => s + toWs(rawAmt(i), i.currency, i), 0);
     const totalRevenue = paidFullTotal + deliveredTotal;
     const totalCosts = allExps.reduce((s, e) => s + toWs(Number(e.price || e.total_amount || 0), e.currency, e), 0) + paidCoS;
@@ -457,7 +459,7 @@ export default function DashboardPage() {
     // Expense: use explicit date field
     const expDate = (e) => e.date || e.expense_date || e.issue_date || e.created_at;
     const monthlyPaidInvs = (snapshot.invoices || []).filter(i => String(i.status || "").toLowerCase() === "paid" && isThisMonth(paidDate(i)));
-    const monthlyDeliveredInvs = (snapshot.invoices || []).filter(i => String(i.status || "").toLowerCase() === "delivered" && isThisMonth(deliveredDate(i)));
+    const monthlyDeliveredInvs = (snapshot.invoices || []).filter(i => isIssuedUnpaid(i) && isThisMonth(deliveredDate(i)));
     const monthlyExps = (snapshot.expenses || []).filter(e => isThisMonth(expDate(e)));
     const rawAmt2 = r => Number(r?.total_amount || r?.subtotal_amount || 0);
     const getReceived = (inv) => {

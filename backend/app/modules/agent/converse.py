@@ -598,8 +598,26 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
     cards = cards_for(got, not turns, bool(case), str(case["id"]) if case else None, before, after, bool(waiting)) + extra_cards
     if case and not keep:
         say = with_next_step(say, case, actions)
+    if case and _SAID_SCORE.search(say):
+        say = await _true_score(orch, user, business_id, say)
     out = await _said(orch, user, business_id, text, say, actions, now, keep=keep, cards=cards)
     return {**out, "changed": done}
+
+
+_SAID_SCORE = re.compile(r"\b\d{1,3}(?:\.\d+)?\s*(?:/|out of)\s*100\b", re.I)
+
+
+async def _true_score(orch, user: dict, business_id: str, say: str) -> str:
+    """QA 18 Dec (defect 2): the chat said 48/100 while the page said 76. Whatever score the reply's words carry is the one the
+    Readiness page and the Dashboard show now (the case checked again first when it changed), never a number of the model's own."""
+    try:
+        from app.modules.agent import assessment_summary
+        now = await assessment_summary.current(orch, user["id"], business_id, "funding")
+        score = (now or {}).get("score")
+    except Exception:      # noqa: BLE001 - the reply still goes; its number is only left as it was
+        logger.info("score in a funding reply not checked for %s", business_id, exc_info=True)
+        return say
+    return _SAID_SCORE.sub(f"{round(float(score))}/100", say) if score is not None else say
 
 
 _APPLY = re.compile(r"^\s*(?:apply(?: it| that| the change| them)?|confirm|yes,? apply(?: it)?|go ahead and apply)\b[\s.!]*$", re.I)

@@ -1103,10 +1103,66 @@ def _reads_once(fn):
     return inner
 
 
+async def _topic_for_this_chat(user: dict, body, known: dict) -> dict:
+    """The owner's open topic (funding, launch, idea, a check) as this conversation sees it. It is kept with the chat it was
+    opened in: a message from another chat, or the first message of a new one, finds none, and the stored one is cleared."""
+    uid = str(user["id"])
+    mine = ((known or {}).get("agent_conversations") or {}).get(uid)
+    if not mine:
+        return known
+    said_before = any(getattr(t, "role", "") == "user" for t in (body.history or []))
+    other_chat = bool(body.chat_id and mine.get("chat_id") and mine.get("chat_id") != body.chat_id)
+    if not other_chat and (said_before or not body.chat_id):
+        if body.chat_id and not mine.get("chat_id"):
+            try:      # opened before chats were tracked: it is this chat's from now on
+                def _stamp(d: dict) -> None:
+                    row = (d.get("agent_conversations") or {}).get(uid)
+                    if isinstance(row, dict):
+                        row["chat_id"] = body.chat_id
+                await get_orchestrator().rt.business.mutate(body.business_id, _stamp)
+            except Exception:      # noqa: BLE001
+                logger.info("conversation topic not stamped for %s", body.business_id, exc_info=True)
+        return known
+
+    def _clear(d: dict) -> None:
+        convo = d.get("agent_conversations") or {}
+        convo.pop(uid, None)
+    try:
+        await get_orchestrator().rt.business.mutate(body.business_id, _clear)
+    except Exception:      # noqa: BLE001 - routing still ignores it below
+        logger.info("conversation topic not cleared for %s", body.business_id, exc_info=True)
+    fresh = dict(known)
+    fresh["agent_conversations"] = {k: v for k, v in (known.get("agent_conversations") or {}).items() if k != uid}
+    return fresh
+
+
+async def _stamp_topic_chat(user: dict, body) -> None:
+    """The topic a reply just opened or carried on is this chat's."""
+    if not body.chat_id or not body.business_id:
+        return
+    uid = str(user["id"])
+
+    def _apply(d: dict) -> None:
+        row = (d.get("agent_conversations") or {}).get(uid)
+        if isinstance(row, dict) and row.get("chat_id") != body.chat_id:
+            row["chat_id"] = body.chat_id
+    try:
+        await get_orchestrator().rt.business.mutate(body.business_id, _apply)
+    except Exception:      # noqa: BLE001
+        logger.info("conversation topic not stamped for %s", body.business_id, exc_info=True)
+
+
 @router.post("/agent/requests")
 @shared_reply
 async def submit_request(body: AgentRequestIn, user=Depends(get_current_user)):
     """One entry point for the Assistant, dashboard actions, events and future voice (s4, s8)."""
+    out = await _submit_request(body, user)
+    if body.text and not body.defer_reply:
+        await _stamp_topic_chat(user, body)      # the topic this reply is on belongs to this chat (QA 18 Dec, defect 4)
+    return out
+
+
+async def _submit_request(body: AgentRequestIn, user: dict):
     if body.source_channel not in USER_CHANNELS:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={
             "code": "channel_not_allowed",
@@ -1146,6 +1202,20 @@ async def submit_request(body: AgentRequestIn, user=Depends(get_current_user)):
         # The one Agent conversation (the owner, 31 Oct), behind its switch: the Agent Centre and the dashboard's chat. It answers,
         # or assigns the work to a module; a module that keeps its own flow (funding, launch, documents) carries on below.
         from app.modules.agent import conductor
+        # QA 18 Dec (defect 4): the topic a conversation was on belongs to that conversation. A new conversation (another chat
+        # id, or nothing said in it yet) starts with no topic: a funding step earlier never claims the next chat's messages.
+        known = await _topic_for_this_chat(user, body, known)
+        # QA 18 Dec (defects 1, 2, 5, 6, 9, 10): what the message plainly is, decided first and answered from the records
+        if body.page != "procurement":
+            from app.modules.agent import front_door
+            try:
+                door = await front_door.handle(get_orchestrator(), user, body, known)
+            except AccessDenied as e:
+                raise _denied(e)
+            except Conflict as e:
+                raise _conflict(e)
+            if door is not None:
+                return _result(door)
         # The coordinating agent (agent audit step 2): a message with several tasks is planned, assigned to the specialists
         # and run in order with one combined reply; tasks only it handles (health check, hiring, record gaps...) too.
         # One ordinary task carries on to the specialist routes below.
@@ -1197,6 +1267,15 @@ async def submit_request(body: AgentRequestIn, user=Depends(get_current_user)):
         from app.modules.agent import converse_check
         check_topics = {goal: name for name, goal in converse_check.GOALS.items()}
         other = resolved not in (None, "need_funding", "launch", "test_idea") and resolved != converse_check.GOALS.get(body.page or "")
+        if not other and not body.page and not converse.wants_funding(body.text):
+            # QA 18 Dec (defect 4): plainly another specialist's work ("Add a customer called X", "record an expense") is never
+            # taken by an open funding or launch conversation
+            from app.modules.agent import coordinator as _coord, planner as _planner
+            try:
+                _p = _planner.plan(body.text, get_orchestrator().rt.clock().date(), known)
+                other = any(t.source == "rules" and t.specialist not in _coord.CONVERSATION_SPECIALISTS for t in _p.tasks)
+            except Exception:      # noqa: BLE001 - routing as before
+                logger.info("planner read failed for %s", body.business_id, exc_info=True)
         # A receipt, an invoice, a quotation or another document is its own task, never the open funding or launch chat's (the
         # owner, 29 Oct: "receipt" became "I'll attach it to your pot selling launch plan")
         from app.modules.agent.intent import _GOAL_RULES as _task_rules

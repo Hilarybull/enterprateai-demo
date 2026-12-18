@@ -643,6 +643,8 @@ async def remember_figures(orch, business_id: str, given: dict, today: date) -> 
 
 
 # Which specialist each page assistant is: a request on a page that belongs to another specialist is coordinated
+CONVERSATION_SPECIALISTS = {"funding", "planning_launch"}      # the specialists whose own conversations (funding, launch, idea) take follow-ups
+
 PAGE_OWNER = {"funding": "funding", "launch": "planning_launch", "idea": "planning_launch", "procurement": "procurement_marketplace",
               "risks": "intelligence", "pricing": "intelligence", "customers": "enquiry_proposal"}
 
@@ -694,7 +696,9 @@ async def maybe_handle(orch, user: dict, body, known: dict) -> dict | None:
             talking = any(converse.in_conversation(known, user["id"], orch.rt.clock(), topic) for topic in ("idea", "funding", "launch"))
         except Exception:      # noqa: BLE001
             talking = False
-        if talking:
+        # QA 18 Dec (defect 4): only a follow-up that could be the open conversation's own belongs to it. Work plainly for
+        # another specialist ("add a customer", "what if sales drop 20%", "should I put prices up") is done, whatever was open.
+        if talking and (t.source != "rules" or t.specialist in CONVERSATION_SPECIALISTS):
             return None      # a follow-up in an open idea, funding or launch conversation belongs to it
         if t.capability == "launch_checklist" and await insights.launch_checklist(orch, body.business_id, known) is None:
             return None      # a launch plan exists: its own readiness answer is the right one

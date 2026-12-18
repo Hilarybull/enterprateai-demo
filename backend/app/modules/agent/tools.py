@@ -715,6 +715,42 @@ async def _mirror_rfq_answer(tc: ToolContext, quote_id: str, answered: dict) -> 
         return False
 
 
+async def _close_shadow_proposals(tc: ToolContext, quote: dict, now: str) -> None:
+    """QA 18 Dec (defect 12): a proposal the Agent drafted for the same customer while this quotation was being prepared, never
+    sent, is closed when the quotation goes: the quotation is the document the customer got. Its approval is withdrawn, so it
+    no longer waits in Tasks as "To approve". Only Agent drafts from the last two hours, for this customer, are touched."""
+    customer = str(quote.get("customer_name") or "").strip().casefold()
+    if not customer:
+        return
+    from datetime import datetime, timedelta
+    from app.modules.agent.models import APPROVAL_CANCELLED, APPROVAL_PENDING, RUN_AWAITING_APPROVAL, RUN_CANCELLED
+    since = tc.now() - timedelta(hours=2)
+    closed: set[str] = set()
+
+    def _apply(d: dict) -> None:
+        for prop in (d.get("financials") or {}).get("proposals") or d.get("proposals") or []:
+            if not isinstance(prop, dict) or str(prop.get("status") or "draft").lower() not in ("draft", "pending_approval", "awaiting_approval"):
+                continue
+            made = bz.parse_day(prop.get("created_at"))
+            try:
+                made_at = datetime.fromisoformat(str(prop.get("created_at")).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                made_at = None
+            if str(prop.get("customer_name") or "").strip().casefold() == customer and made and (made_at is None or made_at >= since) \
+                    and (prop.get("created_by_agent") or prop.get("agent_run_id")):
+                prop.update({"status": "superseded", "superseded_by": quote.get("reference"), "updated_at": now})
+                closed.add(str(prop.get("id")))
+    await tc.mutate(_apply)
+    if not closed:
+        return
+    for r in await tc.rt.store.list_runs(tc.business_id, statuses=[RUN_AWAITING_APPROVAL], limit=200):
+        if r.get("workflow_key") != "new_proposal" or str((r.get("state") or {}).get("proposal_id") or "") not in closed:
+            continue
+        for a in await tc.rt.store.list_approvals(run_id=r["id"], status=APPROVAL_PENDING):
+            await tc.rt.store.update_approval(a["id"], {"status": APPROVAL_CANCELLED})
+        await tc.rt.store.update_run(r["id"], {"status": RUN_CANCELLED, "summary": f"Not sent: quotation {quote.get('reference') or ''} went to the customer instead.".replace("  ", " ")})
+
+
 async def send_quotation(tc: ToolContext, p: dict) -> dict:
     data = await tc.data()
     quote = bz.find(bz.quotes_of(data), p["quote_id"]) or {}
@@ -773,6 +809,10 @@ async def send_quotation(tc: ToolContext, p: dict) -> dict:
         return None
 
     answered = await tc.mutate(_apply)
+    try:
+        await _close_shadow_proposals(tc, quote, now)
+    except Exception:      # noqa: BLE001 - the quotation is sent whatever happens to the drafts beside it
+        logger.info("proposal beside quotation %s not closed", p.get("quote_id"), exc_info=True)
     if answered and answered.get("buyer_business"):
         if await _mirror_rfq_answer(tc, p["quote_id"], answered):
             from app.shared.email.workspace import notify_rfq_response_owner

@@ -207,6 +207,11 @@ async def _new_customer(ctx, customer: dict) -> dict:
 async def invoice_details(ctx):
     text = _said(ctx)
     data = await ctx.rt.business.load(ctx.run["business_id"])
+    existing = bz.find((data.get("financials") or {}).get("invoices") or [], str(ctx.state.get("invoice_id") or ""))
+    if existing and bz.status_of(existing) == "draft" and not existing.get("archived"):
+        # QA 18 Dec (defect 6): "Send invoice INV-8181226": that draft is sent (after approval), never a new invoice made
+        ctx.state["invoice_reference"] = existing.get("reference") or existing.get("invoice_number")
+        return Next("send")
     quotes = _open_quotes(data)
     source = ctx.answers.get("start_from") or ctx.params.get("quote_id") or (_quote_named(text, quotes) or {}).get("id")
     if source and source != "new":

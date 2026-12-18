@@ -104,8 +104,10 @@ describe("Business Operations renders with records in every status", () => {
     served = ws;
     useWorkspaceStore.setState({ wsDoc: ws });
     await act(async () => { mount(); });
-    expect(screen.getByRole("button", { name: /^Revenue / }).textContent).toContain("£691.00");
-    expect(screen.getByRole("button", { name: /^Receivables / }).textContent).toContain("£213.00");
+    // QA 18 Dec 2026: the sent invoices INV-2 (£288) and INV-3 (£50, overdue) are owed and count, whatever the status word.
+    expect(screen.getByRole("button", { name: /^Revenue / }).textContent).toContain("£1,029.00");
+    expect(screen.getByRole("button", { name: /^Receivables / }).textContent).toContain("£551.00");
+    expect(screen.getByRole("button", { name: /^Overdue invoices / }).textContent).toContain("1");
     expect(screen.getByRole("button", { name: /^Receivables / }).textContent).toContain("1 ledger sales unpaid");
   });
 

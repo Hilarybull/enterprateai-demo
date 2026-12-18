@@ -175,7 +175,7 @@ export function PreviewCard({ businessId, item, preview: given, onEdit, onDone, 
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <p className="text-[13.5px] font-semibold text-emerald-700">{accepted ? "Done." : "Rejected."}</p>
           {state === "approved" && onConvert && /quot/i.test(`${p.kind || ""} ${p.title || item.title || ""}`) && (
-            <ActionButton type="button" className={BTN} onClick={() => onConvert(p.title || item.title)} data-convert>Convert to invoice</ActionButton>
+            <ActionButton type="button" className={BTN} onClick={() => onConvert(p.reference || item.reference || (String(p.title || item.title || "").match(/\bQUO-?\w+/i) || [""])[0])} data-convert>Convert to invoice</ActionButton>
           )}
         </div>
       ) : p.found !== false && (

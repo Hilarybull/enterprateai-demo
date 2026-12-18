@@ -222,7 +222,10 @@ async def preview(user: dict, business_id: str, *, run_id: str | None = None, dr
             "title": (a or {}).get("title") or run.get("title"), "customer": p.get("customer_name"), "to_email": p.get("to_email"),
             "lines": lines, "delivery_costs":cost_lines, "run_id":run_id, "total": p.get("total") or p.get("amount") or p.get("total_amount"), "currency": p.get("currency"), "message": p.get("message") or p.get("body"),
             "due_date": p.get("due_date"), "valid_until": p.get("valid_until"), "notes": p.get("notes"), "editable": True,
-            "vat_rate": p.get("vat_rate"), "vat_amount": p.get("vat_amount")}
+            "vat_rate": p.get("vat_rate"), "vat_amount": p.get("vat_amount"),
+            # QA 18 Dec (defect 12): the document's own reference, so "Convert to invoice" names QUO-1181226, never the task's title
+            "reference": p.get("reference") or (bz.find(bz.records(data, collection), p.get(key) or (run.get("state") or {}).get(key)) or {}).get("reference")
+            if kind in ("send_invoice", "send_quotation") else p.get("reference")}
 
 
 async def _document_text(user: dict, d: dict) -> str:

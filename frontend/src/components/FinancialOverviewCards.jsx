@@ -1,21 +1,23 @@
 import { pinnedRate } from "../lib/fx";
 import { unbilledCostOfSales } from "../lib/supplierCosts";
 import { useMemo, useState } from "react";
+import { invoiceOutstanding as outstandingOf, isInvoiceOverdue as overdueOf, isIssuedUnpaid } from "../lib/invoiceMoney";
 
 // Financial overview tiles with a click-to-expand breakdown of the records
 // behind each figure. All totals are in the workspace currency.
 
 const st = (v) => String(v || "").toLowerCase().trim();
-const rawAmt = (r) => Number(r?.total_amount || r?.subtotal_amount || r?.amount || 0);
+const rawAmt = (r) => Number(r?.total_amount || r?.amount || r?.subtotal_amount || 0);
 const expAmt = (e) => Number(e?.price || e?.total_amount || e?.amount || 0);
 const paidExpense = e => Math.min(expAmt(e), Math.max(0,e.payments?.length ? e.payments.reduce((sum,p)=>sum+Number(p.amount||0),0) : e.paid_amount != null ? Number(e.paid_amount) : st(e.status)==="paid" ? expAmt(e) : 0));
 
 // Amount actually received on an invoice, in the invoice's own currency. Recorded payments win,
-// then a partial paid_amount, otherwise a paid invoice is treated as fully received.
+// then a partial paid_amount; a paid invoice with neither is fully received, an unpaid one has had nothing.
 function receivedOf(i) {
   if (Array.isArray(i?.payments) && i.payments.length > 0) {
     return i.payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
   }
+  if (st(i?.status) !== "paid") return 0;
   return i?.payment_type === "partial" && i?.paid_amount != null ? Number(i.paid_amount) : rawAmt(i);
 }
 
@@ -65,7 +67,8 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], s
     const activeSales = salesLedger.filter((s) => !s.archived && !["void", "voided", "cancelled", "canceled"].includes(st(s.status)));
     const activeExp = expenses.filter((e) => !e.archived && !["draft","void","voided","cancelled","canceled"].includes(st(e.status)));
     const paid = active.filter((i) => st(i.status) === "paid");
-    const delivered = active.filter((i) => st(i.status) === "delivered");
+    // Issued and not marked paid (sent, delivered, viewed, overdue ...), whatever the exact status word.
+    const delivered = active.filter(isIssuedUnpaid);
     const paidExps = activeExp.filter((e) => paidExpense(e) > 0);
     const unpaidExps = activeExp.filter((e) => expAmt(e) > paidExpense(e));
     const partial = paid.filter((i) => receivedOf(i) < rawAmt(i));
@@ -84,8 +87,9 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], s
     const paidCoS = paid.reduce((s, i) => s + toWs(cosShare(i), i.currency, i), 0);
     const unbilledCoS = paid.reduce((s,i)=>s+toWs(unbilledShare(i),i.currency,i),0);
     const revenuePaidTotal = paid.reduce((s, i) => s + toWs(rawAmt(i), i.currency, i), 0);
-    const recDeliveredTotal = delivered.reduce((s, i) => s + toWs(rawAmt(i), i.currency, i), 0);
-    const recPartialTotal = partial.reduce((s, i) => s + toWs(Math.max(0, rawAmt(i) - receivedOf(i)), i.currency, i), 0);
+    const recDeliveredTotal = delivered.reduce((s, i) => s + toWs(outstandingOf(i), i.currency, i), 0);
+    const issuedUnpaidTotal = delivered.reduce((s, i) => s + toWs(rawAmt(i), i.currency, i), 0);
+    const recPartialTotal = partial.reduce((s, i) => s + toWs(outstandingOf(i), i.currency, i), 0);
 
     const now = new Date();
     const thisMonth = (d) => {
@@ -96,7 +100,7 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], s
     const ledgerMonthPaid = activeSales.filter((s) => (s.paid || st(s.status) === "paid") && thisMonth(s.paid_at || s.date || s.recorded_at));
     const monthlyRev = monthPaid.reduce((s, i) => s + toWs(receivedOf(i), i.currency, i), 0)
       + ledgerMonthPaid.reduce((s, row) => s + toWs(row.total, row.currency, row), 0);
-    const overdue = delivered.filter((i) => i.due_date && new Date(i.due_date) < now);
+    const overdue = [...delivered, ...partial].filter((i) => overdueOf(i, now));
 
     // Rows for each breakdown: { id, name, detail, date, amount (workspace currency), status, partial }
     const invRow = (i, amount, extra) => {
@@ -146,11 +150,8 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], s
       "kpi-cos": [...paid.filter((i) => costOfSales(i) > 0).sort(byRecent(paidDate))
         .map((i) => invRow(i, cosShare(i), `on a ${money(rawAmt(i), i.currency)} invoice`)),
         ...activeSales.filter((s) => (s.paid || st(s.status) === "paid") && Number(s.cost_of_sales) > 0).map((s) => saleRow(s, s.cost_of_sales, "cost recorded with sale"))],
-      "invoices-unpaid": [...delivered, ...partial].sort(byRecent(paidDate)).map((i) => {
-        const isPaid = st(i.status) === "paid";
-        return invRow(i, Math.max(0, rawAmt(i) - (isPaid ? receivedOf(i) : 0)),
-          isPaid ? `${money(receivedOf(i), i.currency)} paid of ${money(rawAmt(i), i.currency)}` : null);
-      }), ...activeSales.filter((s) => !s.paid && st(s.status) !== "paid").map((s) => saleRow(s, s.total, "sale not marked paid")),
+      "invoices-unpaid": [...delivered, ...partial].filter((i) => outstandingOf(i) > 0).sort(byRecent(paidDate)).map((i) => invRow(i, outstandingOf(i),
+        receivedOf(i) > 0 ? `${money(receivedOf(i), i.currency)} paid of ${money(rawAmt(i), i.currency)}` : null)), ...activeSales.filter((s) => !s.paid && st(s.status) !== "paid").map((s) => saleRow(s, s.total, "sale not marked paid")),
       "expenses-unpaid": unpaidExps.sort(byRecent(expDate)).map((e) => ({
         id: e.id,
         name: e.vendor_name || e.counterparty_name || e.description || "Expense",
@@ -159,11 +160,11 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], s
         amount: toWs(Math.max(0,expAmt(e)-paidExpense(e)), e.currency, e),
         status: st(e.status) || "pending",
       })),
-      "invoices-overdue": overdue.sort(byRecent((i) => i.due_date)).map((i) => invRow(i, rawAmt(i))),
+      "invoices-overdue": overdue.sort(byRecent((i) => i.due_date)).map((i) => invRow(i, outstandingOf(i))),
     };
 
     const arr = Number((monthlyRev * 12).toFixed(2));
-    const totalRevenue = revenuePaidTotal + recDeliveredTotal + ledgerRevenue;
+    const totalRevenue = revenuePaidTotal + issuedUnpaidTotal + ledgerRevenue;
     const cashBalance = paidRevenue + ledgerCash - paidExpTotal - unbilledCoS - ledgerCoS;
     const pendingRec = recDeliveredTotal + recPartialTotal + ledgerReceivables;
     const pendingPay = unpaidExps.reduce((s, e) => s + toWs(Math.max(0,expAmt(e)-paidExpense(e)), e.currency, e), 0);
@@ -171,20 +172,20 @@ export default function FinancialOverviewCards({ invoices = [], expenses = [], s
     const tiles = [
       { type: "kpi-arr", label: "Annual Recurring Revenue", value: money(arr), sub: "annualised from this month's run rate", tone: "slate",
         calc: `Monthly run rate ${money(monthlyRev)} × 12 months = ${money(arr)}` },
-      { type: "kpi-revenue", label: "Revenue", value: money(totalRevenue), sub: "paid + delivered (accrual)", tone: "emerald",
-        calc: `Paid invoices ${money(revenuePaidTotal)} + delivered, not yet paid ${money(recDeliveredTotal)} + recorded sales ${money(ledgerRevenue)} = ${money(totalRevenue)}` },
+      { type: "kpi-revenue", label: "Revenue", value: money(totalRevenue), sub: "paid + issued (accrual)", tone: "emerald",
+        calc: `Paid invoices ${money(revenuePaidTotal)} + issued, not yet paid ${money(issuedUnpaidTotal)} + recorded sales ${money(ledgerRevenue)} = ${money(totalRevenue)}` },
       { type: "kpi-mrr", label: "Monthly run rate", value: money(monthlyRev), sub: "from paid invoices this month", tone: "emerald",
         calc: `Cash received this month from paid invoices and paid ledger sales = ${money(monthlyRev)}` },
       { type: "cash-balance", label: "Cash", value: money(cashBalance), sub: "paid in − paid out − cost of sales", tone: cashBalance >= 0 ? "emerald" : "rose",
         calc: `Cash in ${money(paidRevenue + ledgerCash)} − expenses and supplier bills paid ${money(paidExpTotal)} − recorded cost of sales ${money(unbilledCoS + ledgerCoS)} = ${money(cashBalance)}. Linked supplier costs are deducted only through their bill payments.` },
       { type: "kpi-cos", label: "Cost of Sales", value: money(paidCoS + ledgerCoS), sub: "from paid invoices and ledger sales", tone: paidCoS + ledgerCoS > 0 ? "amber" : "slate",
         calc: `Cost of sales on paid invoices and paid ledger sales = ${money(paidCoS + ledgerCoS)}` },
-      { type: "invoices-unpaid", label: "Receivables", value: money(pendingRec), sub: `${delivered.length} delivered · ${partial.length} partial · ${activeSales.filter((s) => !s.paid && st(s.status) !== "paid").length} ledger sales unpaid`, tone: pendingRec > 0 ? "amber" : "slate",
-        calc: `Delivered invoices ${money(recDeliveredTotal)} + balances on part-paid invoices ${money(recPartialTotal)} + unpaid ledger sales ${money(ledgerReceivables)} = ${money(pendingRec)}` },
+      { type: "invoices-unpaid", label: "Receivables", value: money(pendingRec), sub: `${delivered.filter((i) => outstandingOf(i) > 0).length} unpaid · ${partial.length} partial · ${activeSales.filter((s) => !s.paid && st(s.status) !== "paid").length} ledger sales unpaid`, tone: pendingRec > 0 ? "amber" : "slate",
+        calc: `Issued invoices still owed ${money(recDeliveredTotal)} + balances on part-paid invoices ${money(recPartialTotal)} + unpaid ledger sales ${money(ledgerReceivables)} = ${money(pendingRec)}` },
       { type: "expenses-unpaid", label: "Pending payables", value: money(pendingPay), sub: `${unpaidExps.length} unpaid expense${unpaidExps.length !== 1 ? "s" : ""}`, tone: pendingPay > 0 ? "rose" : "slate",
         calc: `Total of unpaid expenses = ${money(pendingPay)}` },
       { type: "invoices-overdue", label: "Overdue invoices", value: overdue.length, sub: overdue.length > 0 ? "require immediate action" : "all within terms", tone: overdue.length > 0 ? "rose" : "emerald",
-        calc: `Delivered invoices past their due date = ${overdue.length}` },
+        calc: `Issued invoices past their due date with money still owed = ${overdue.length}` },
     ];
     return { tiles, rows };
   }, [invoices, expenses, salesLedger, fxRates, wsCurrency, formatMoney]);

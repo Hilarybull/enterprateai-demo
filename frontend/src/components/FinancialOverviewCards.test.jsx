@@ -33,3 +33,21 @@ it("includes recorded ledger sales in revenue, cash, cost of sales, receivables 
   expect(screen.getByRole("button",{name:/^Receivables /}).textContent).toContain("£250.00");
   expect(screen.getByRole("button",{name:/^Monthly run rate /}).textContent).toContain("£500.00");
 });
+// QA 18 Dec 2026: the Overview showed overdue 0 and receivables £0 while the Invoices tab showed overdue invoices, because only
+// the status word "delivered" counted. Every issued invoice counts now, whatever its status word, less what was paid.
+it("counts sent, overdue and part-paid invoices in receivables and overdue, as the Invoices tab does",()=>{
+  const past="2026-01-15", future="2099-01-01";
+  const invoices=[
+    {id:"a",status:"sent",total_amount:3600,due_date:past,currency:"GBP"},
+    {id:"b",status:"overdue",total_amount:900,due_date:past,currency:"GBP"},
+    {id:"c",status:"viewed",total_amount:650,due_date:past,currency:"GBP"},
+    {id:"d",status:"sent",total_amount:960,due_date:future,currency:"GBP",payments:[{amount:400,paid_at:"2026-02-01"}]},
+    {id:"e",status:"draft",total_amount:5000,due_date:past,currency:"GBP"},
+    {id:"f",status:"paid",total_amount:1200,due_date:past,currency:"GBP"},
+    {id:"g",status:"cancelled",total_amount:700,due_date:past,currency:"GBP"},
+  ];
+  render(<FinancialOverviewCards invoices={invoices} expenses={[]} wsCurrency="GBP" formatMoney={value=>`£${Number(value).toFixed(2)}`}/>);
+  expect(screen.getByRole("button",{name:/^Overdue invoices /}).textContent).toContain("3");
+  expect(screen.getByRole("button",{name:/^Receivables /}).textContent).toContain("£5710.00");
+  expect(screen.getByRole("button",{name:/^Revenue /}).textContent).toContain("£7310.00");
+});

@@ -42,6 +42,9 @@ const NEXT = /\b(?:what (?:should|do|can) i do next|what'?s next|where (?:does|d
 // A pending task question does not make every next message an answer to that field.
 // Social turns and questions go through the regular conversation router.
 const TASK_ASIDE = /^(?:hi|hello|hey|hiya|howdy|good\s+(?:morning|afternoon|evening)|how\s+are\s+you(?:\s+doing)?(?:\s+(?:today|first))?|how'?s\s+it\s+going|you\s+good|thanks|thank\s+you|cheers|nice\s+to\s+meet\s+you)[!.?,\s]*$|^\s*(?:what|why|how|which|when|where|who|is|are|can|could|would|should|do|does|did|tell me|explain)\b/i;
+// QA 18 Dec (defect 7): plainly another job, typed while a form is waiting ("Add a customer called X", "Chase INV-3"): it
+// leaves the form rather than becoming its answer
+const LEAVES_FORM = /^\s*(?:(?:add|record|log)\s+(?:a\s+|an\s+)?(?:new\s+)?(?:customer|client|supplier|vendor|expense|payment|bill)\b|(?:chase|approve|ignore|replace)\b|(?:send|email)\s+(?:the\s+|my\s+)?(?:existing\s+)?(?:draft\s+)?(?:invoice|quote|quotation|inv-|quo-))/i;
 const NUMBER = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 const clock = (at) => { try { return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); } catch { return ""; } };
 
@@ -315,7 +318,8 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   const loadWaiting = () => (given === undefined ? loadOwn() : onWaitingChanged?.());
   // Each reply can change a case: the page's cards read again, never the case as it was when the page opened (30 Oct)
   const replies = messages.filter((m) => m.role === "assistant").length;
-  useEffect(() => { if (given !== undefined && replies > 1) onWaitingChanged?.(); }, [replies]);      // eslint-disable-line react-hooks/exhaustive-deps
+  // and so does what is waiting: the count said here stays the one the Tasks badge shows (QA 18 Dec, defect 13)
+  useEffect(() => { if (replies > 1) loadWaiting(); }, [replies]);      // eslint-disable-line react-hooks/exhaustive-deps
   // Kept as it goes: every exchange is saved, so it can be opened again from History
   useEffect(() => {
     const said = messages.slice(1).filter((m) => m.content);
@@ -444,8 +448,9 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     const ask = fits && head.trim().endsWith("?") && !f.confirm ? "" : f.confirm ? `Is this right? ${f.label}: ${taskSummary(a, f, a.values[f.key]) || a.values[f.key]}`
       : `${askFor(f)}${!f.required && f.hint ? ` ${f.hint}` : ""}`;
     const hint = f.type === "line_items" ? " Pick from your catalogue, or type them: 3 x item at 150." : "";
+    // QA 18 Dec (defect 7): every step can be left, with its Cancel button (and "cancel" typed), the question itself unchanged
     setMessages((prev) => [...prev, { role: "assistant", at: new Date().toISOString(), content: `${head}${ask}${hint}`.trim(),
-      prompts: f.confirm ? [{ label: "Yes", prompt: "Yes" }, { label: "Change it", prompt: "Change it" }] : chipsFor(f, a.values) }]);
+      prompts: [...(f.confirm ? [{ label: "Yes", prompt: "Yes" }, { label: "Change it", prompt: "Change it" }] : chipsFor(f, a.values)), { label: "Cancel", prompt: "Cancel" }] }]);
   }
   async function finishTask() {
     const a = taskAsk.current;
@@ -471,7 +476,16 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       a.currency = { $: "USD", "£": "GBP", "€": "EUR", "₦": "NGN", usd: "USD", dollar: "USD", dollars: "USD", gbp: "GBP", pound: "GBP", pounds: "GBP",
         eur: "EUR", euro: "EUR", euros: "EUR", ngn: "NGN", naira: "NGN" }[w] || a.currency;
     }
-    if (/^(discard|cancel|stop)( it| this| the request)?$/i.test(t)) { taskAsk.current = null; a.discard?.(); say("Discarded. Nothing was created or sent."); return; }
+    if (/^(discard|cancel|stop|leave (?:it|this|the form)|leave this form)( it| this| the request)?[.!]?$/i.test(t)) { taskAsk.current = null; a.discard?.(); say("Discarded. Nothing was created or sent."); return; }
+    if (/^keep going[.!]?$/i.test(t)) { askTaskNext(); return; }
+    // QA 18 Dec (defect 7): a whole sentence is never taken as a name, an email, an amount or a choice; the owner is asked
+    // whether they meant to leave the form
+    const shortField = ["customer", "email", "number", "date", "choice", "text"].includes(f.type) || /name$/.test(f.key);
+    if (shortField && (t.split(/\s+/).length > 7 || /\?\s*$/.test(t))) {
+      say("That looks like a new request rather than an answer to this question. Do you want to leave this form?",
+        [{ label: "Leave this form", prompt: "Leave this form" }, { label: "Keep going", prompt: "Keep going" }]);
+      return;
+    }
     const finishedItems=/^(?:that'?s all|that is all|all done|done|nothing (?:more|else)|no more|no(?:,? thanks)?|finish|go ahead|create (?:it|the invoice|the quote))(?:[,;.!\s]+(?:please|thanks|thank you|create it|go ahead|finish|prepare it))*[,;.!\s]*$/i.test(t.replace(/[’‘]/g,"'"));
     const barePrice=/^(?:[£$€₦]\s*)?\d[\d,.]*\s*(?:each|per unit)?[.!\s]*$/i.test(t);
     if(a.runId && f.type==="line_items" && !finishedItems && !barePrice) {
@@ -843,6 +857,8 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     clearConversation(useWorkspaceStore.getState().workspaceId);      // a new conversation: nothing earlier is sent again
     try { localStorage.setItem(`ea_chat_fresh:${useWorkspaceStore.getState().workspaceId}`, new Date().toISOString()); } catch { /* new for this visit */ }
     setChatId(newChatId());      // the one before stays in History
+    // QA 18 Dec (defect 7): a form, a question or a price left waiting in the last conversation never answers the next one
+    taskAsk.current = null; asking.current = null; confirming.current = null; landingTask.current = null; setEditing(null);
     setMessages([{ role: "assistant", content: intro }]);
     setHistory(null);
     setInput("");
@@ -985,15 +1001,22 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     if (!taskAsk.current && risk && /\b(?:customer |concentration )?risk\b/i.test(question) && /\b(?:show|see|what|my|the)\b/i.test(question)) {
       setInput("");
       setMessages((prev) => [...prev, mine(question), { role: "assistant", at: new Date().toISOString(),
-        content: `${risk.customer} makes up ${risk.share}% of your customer revenue. That's a concentration risk.`, cards: [{ type: "risk" }] }]);
+        content: `${risk.customer} makes up ${Number(risk.share).toFixed(1)}% of your customer revenue. That's a concentration risk.`, cards: [{ type: "risk" }] }]);
       return;
     }
     // Whatever was priced and waiting gives way to a new request too, never "nothing was started" and the request dropped
     if (NEW_REQUEST.test(question) && !/^\s*(?:start|yes|go ahead)\b/i.test(question)) { confirming.current = null; landingTask.current = null; asking.current = null; }
-    if (taskAsk.current && !TASK_ASIDE.test(question) && !NEW_REQUEST.test(question)) {      // only a plausible answer goes into a task field
+    if (taskAsk.current && !TASK_ASIDE.test(question) && !NEW_REQUEST.test(question) && !LEAVES_FORM.test(question)) {      // only a plausible answer goes into a task field
       setInput("");
       answerTask(question);
       return;
+    }
+    if (taskAsk.current && (NEW_REQUEST.test(question) || LEAVES_FORM.test(question))) {
+      // QA 18 Dec (defect 7): a new request leaves the form; nothing from it is saved, and the owner is told
+      const left = taskAsk.current;
+      taskAsk.current = null;
+      left.discard?.();
+      push({ role: "assistant", at: new Date().toISOString(), content: "I've set the earlier form aside. Nothing from it was created or sent." });
     }
     // Start or Not now on a price said before a reload: kept on its message (the owner, 1 Nov: "no response")
     if (!confirming.current && !NEW_REQUEST.test(question) && messages[messages.length - 1]?.confirm) {
@@ -1102,10 +1125,10 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   // never the day's briefing first (the owner, 30 Oct: "10 things need you today… concentration risk" before their funding)
   const opening = handedOver ? [{ role: "assistant", at: openedAt.current, cards: [], content: `${intro.split(". ")[0]}.`, prompts: [] }]
     : [{ role: "assistant", at: openedAt.current, cards: [],
-    content: `${intro.split(". ")[0]}. I've checked ${biz}. ${n ? `${n === 1 ? "One thing needs" : `${(NUMBER[n] || String(n)).replace(/^./, (c) => c.toUpperCase())} things need`} you today.` : "Nothing is waiting for you right now. Tell me the job and I'll get on with it."}`
-      + (risk ? ` ${risk.customer} makes up ${risk.share}% of your customer revenue, a concentration risk.` : ""),
+    // Short (QA 18 Dec, defect 13): the count is the one the Tasks badge shows; the customer risk is a button, not a sentence
+    content: `${intro.split(". ")[0]}. ${n ? `${n === 1 ? "One thing needs" : `${(NUMBER[n] || String(n)).replace(/^./, (c) => c.toUpperCase())} things need`} you in ${biz} today.` : `Nothing in ${biz} is waiting for you. Tell me the job.`}`,
     prompts: [...(n ? [{ label: "Show what's waiting", prompt: "Show what's waiting for my approval" }] : []),
-      ...(risk ? [{ label: "Show the customer risk", prompt: "Show the customer risk" }] : [])] }];
+      ...(risk ? [{ label: `Customer risk: ${risk.customer} is ${Number(risk.share).toFixed(1)}%`, prompt: "Show the customer risk" }] : [])] }];
   // Each shown message knows its place in the conversation (`_i`), whatever comes before it on screen
   const said = messages.map((m, i) => {
     if (m.role !== "assistant") return { ...m, _i: i };
