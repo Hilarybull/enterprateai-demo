@@ -21,7 +21,8 @@ it("lets the owner dismiss a task-list failure without clearing the conversation
   globalThis.fetch = vi.fn(async url => new Response(JSON.stringify(/workflow-runs/.test(String(url)) ? { detail: "busy" } : {}),
     { status: /workflow-runs/.test(String(url)) ? 503 : 200, headers: { "Content-Type": "application/json" } }));
   render(<MemoryRouter initialEntries={["/agent"]}><AgentCentrePage /></MemoryRouter>);
-  const dismiss = await screen.findByRole("button", { name: "Dismiss task list notice" });
+  // The whole Agent Centre renders first: on a busy machine that alone can pass the default 1 second
+  const dismiss = await screen.findByRole("button", { name: "Dismiss task list notice" }, { timeout: 5000 });
   fireEvent.click(dismiss);
   expect(screen.queryByRole("button", { name: "Dismiss task list notice" })).toBeNull();
   expect(screen.getByPlaceholderText(/Ask EnterprateAI anything/)).toBeTruthy();

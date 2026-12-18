@@ -399,6 +399,10 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
   const extra = (f) => !f.required && !f.said && !f.asked && (f.type === "discount" || f.type === "textarea");
   function startTaskQuestions({ question, answer, discard, run = null }) {
     const fields = question.fields || [];
+    // QA 19 Dec ("Which customer is it for?" asked again after the email): the same task's same questions handed over a
+    // second time while they are being asked here carry on where they are, never start again and lose the answers given
+    const keys = (list) => list.map((f) => f.key).join("|");
+    if (run?.id && taskAsk.current?.runId === run.id && keys(taskAsk.current.fields) === keys(fields)) return;
     // Items the owner already named ("Service is SAP S4HANA Material Management") are kept, waiting only for their price (the owner, 11 Nov)
     const said = (f) => (f.suggested || []).filter((r) => r.product_id || String(r.name || "").trim() || Number(r.unit_price)>0)
       .map((r) => ({ product_id: r.product_id || null, name: r.product_id ? "" : String(r.name).trim(), quantity: Number(r.quantity) || 1, unit_price: r.unit_price ?? "", other: !r.product_id, label: r.name }));
@@ -418,6 +422,17 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       return [...(f.catalogue || []).slice(0, 6).map((c) => ask(c.name, `1 x ${c.name}`)), ...(have ? [ask("That's all")] : [])];
     }
     return f.required ? [] : [ask("Skip")];
+  };
+  // QA 19 Dec: a choice answered in the owner's own words ("I'll take a supplier later" for "I'll link a supplier later",
+  // "no supplier" for "Own costs — no supplier bill"): the option sharing the most words with it, when one clearly does
+  const choiceMeant = (opts, text) => {
+    const STOP = new Set(["i", "ill", "will", "a", "an", "the", "it", "to", "for", "of", "and", "my", "me", "is", "be", "just", "please", "take", "link", "use"]);
+    const words = (s) => new Set(String(s).toLowerCase().replace(/[’‘']/g, "").split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w)));
+    const said = words(text);
+    const byValue = opts.find((o) => said.has(String(o.value).toLowerCase()));
+    const scored = opts.map((o) => ({ o, n: [...words(o.label)].filter((w) => said.has(w)).length })).sort((x, y) => y.n - x.n);
+    if (scored[0]?.n > 0 && scored[0].n > (scored[1]?.n ?? 0)) return scored[0].o;
+    return byValue || null;
   };
   const taskSummary = (a, f, value) => questionSummary({ ...f, currency: a.currency || f.currency }, value);
   function askTaskNext(first = false) {
@@ -535,7 +550,8 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       else { a.fields[a.at] = { ...f, confirm: false, asked: true }; askTaskNext(); return; }
     } else if (f.type === "customer" || f.type === "choice") {
       const opts = f.options || [];
-      const hit = opts.find((o) => String(o.label).toLowerCase() === low) || opts.find((o) => String(o.label).toLowerCase().startsWith(low) || low.includes(String(o.label).toLowerCase()));
+      const hit = opts.find((o) => String(o.label).toLowerCase() === low) || opts.find((o) => String(o.label).toLowerCase().startsWith(low) || low.includes(String(o.label).toLowerCase()))
+        || (f.type === "choice" ? choiceMeant(opts, t) : null);
       if (hit) value = hit.value;
       else if (f.type === "customer") {
         value = "new";

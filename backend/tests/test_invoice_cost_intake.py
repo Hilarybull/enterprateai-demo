@@ -141,3 +141,22 @@ def test_quotation_without_email_is_drafted_and_cannot_be_emailed_until_address_
     assert sent.get('completed') is False
     assert sent['final']['run']['pending_question']
     assert not env.comms.sent
+
+
+def test_team_chat_invoice_journey_new_customer_email_later_cost_and_supplier_later():
+    """QA 19 Dec ("Invoice is not working"): Melisa, email later, 3 x Biscuits at 2000, cost 200, supplier later."""
+    env=Env()
+    task=env.submit(capability='new_invoice',channel='ui_action')['run']
+    assert [f['key'] for f in task['pending_question']['fields']][:4] == ['customer_id','customer_name','customer_email','items']
+    task=run(env.orch.provide_input(task['id'],OWNER,{'customer_id':'new','customer_name':'Melisa',
+        'items':[{'product_id':None,'name':'Biscuits','quantity':3,'unit_price':2000}]}))
+    asked={f['key']:f for f in task['pending_question']['fields']}
+    assert set(asked) == {'unit_cost_0','vendor_0'}
+    assert 'later' in [o['value'] for o in asked['vendor_0']['options']]
+    task=run(env.orch.provide_input(task['id'],OWNER,{'unit_cost_0':'200','vendor_0':'later'}))
+    assert task['status'] == 'awaiting_approval', task
+    invoice=env.fin['invoices'][-1]
+    assert invoice['customer_name'] == 'Melisa' and invoice['status'] == 'draft'
+    assert invoice['total_amount'] == 7200 and invoice['cost_of_sales'] == 600
+    assert invoice['line_items'][0]['supplier_link'] == 'later'
+    assert not env.fin['expenses'] and not env.comms.sent
