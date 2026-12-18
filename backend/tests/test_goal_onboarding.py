@@ -177,6 +177,26 @@ def world(monkeypatch):
     app.dependency_overrides.pop(get_current_user, None)
 
 
+def test_only_the_hosted_demo_homepage_can_start_without_a_person_check(world, monkeypatch):
+    from fastapi import HTTPException
+
+    _, _, client, _ = world
+
+    async def require_human(_request):
+        raise HTTPException(403, "Person check required.")
+
+    monkeypatch.setattr(goal_router, "require_human", require_human)
+    demo_origin = {"Origin": "https://enterprateai-demo-frontend-production.up.railway.app"}
+    payload = {"key": "create_invoice", "entry_mode": "quick_task"}
+    monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", "enterprateai-demo-backend-production.up.railway.app")
+
+    assert client.post("/task-sessions", json=payload, headers=demo_origin).status_code == 201
+    assert client.post("/task-sessions", json=payload).status_code == 403
+
+    monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", "backend.example.com")
+    assert client.post("/task-sessions", json=payload, headers=demo_origin).status_code == 403
+
+
 def _records(env):
     """Every private record in every business: there must be none of the visitor's before they sign in."""
     out = []

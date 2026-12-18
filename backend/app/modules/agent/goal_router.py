@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 import logging
+import os
 from datetime import datetime, timezone
 import time
 from typing import Any
@@ -231,7 +232,11 @@ async def start_session(body: StartIn, request: Request):
         started_by = await get_optional_user(request)
     except Exception:      # noqa: BLE001 - a bad token: started signed out
         started_by = None
-    if not started_by:
+    demo_task_start = (
+        os.environ.get("RAILWAY_PUBLIC_DOMAIN") == "enterprateai-demo-backend-production.up.railway.app"
+        and request.headers.get("origin") == "https://enterprateai-demo-frontend-production.up.railway.app"
+    )
+    if not started_by and not demo_task_start:
         await require_human(request)      # signed out, this door leads to paid AI
     session_id, fingerprint = None, None
     if body.client_request_id:

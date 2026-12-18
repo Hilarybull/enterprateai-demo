@@ -205,6 +205,8 @@ export function useGoalFlow({ inApp = false } = {}) {
     setPending(body.text || [...(offer.goals || []), ...(offer.tasks || [])].find((g) => g.key === body.key)?.label || "Your task");
     trackGoal("entry_mode_selected", { entry_mode: body.entry_mode, ...(body.key ? { key: body.key } : {}) });
     const began = typeof performance !== "undefined" ? performance.now() : Date.now();
+    // Pause the person check for starting a task on the hosted demo.
+    const demoTaskStart = !inApp && window.location.hostname === "enterprateai-demo-frontend-production.up.railway.app";
     try {
       // Signed in on the landing page, a question about a case that exists ("How ready am I for funding?") is answered as the
       // dashboard Agent answers it, never the questions again (the owner, 26 Oct)
@@ -216,11 +218,11 @@ export function useGoalFlow({ inApp = false } = {}) {
       const clientRequestId = globalThis.crypto?.randomUUID?.() || `start-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const startTask = (check) => apiRequest("/task-sessions", "POST", { ...body, client_request_id: clientRequestId, currency: body.currency || chatCurrency(), ...ws }, { ...check, timeoutMs: 60000 });
       try {
-        keep(await retryOnce(async () => startTask(here ? undefined : await humanCheck())));
+        keep(await retryOnce(async () => startTask(here || demoTaskStart ? undefined : await humanCheck())));
       } catch (e) {
         // A one-use Turnstile token can be rejected or expire before it reaches the server.
         // Ask for a fresh check once on 403, then retry the same task request.
-        if (here || e?.status !== 403) throw e;
+        if (here || demoTaskStart || e?.status !== 403) throw e;
         keep(await startTask(await humanCheck()));
       }
       // Time to the first question, measured and logged (the target is under 1.5 seconds).
@@ -229,7 +231,7 @@ export function useGoalFlow({ inApp = false } = {}) {
       return true;
     } catch (e) {
       setProblem(e?.code === "PERSON_CHECK_UNAVAILABLE" ? "The person check didn't load on this browser. Refresh the page or try another browser, then send again."
-        : e?.status === 429 ? "That's a lot of tasks started from here. Please try again in a little while." : e?.status === 403 ? "We couldn't confirm this came from a person. Please try again and tick the box when it appears. If it keeps happening, turn off any ad blocker or VPN." : "Couldn't continue. Try again.");
+        : e?.status === 429 ? "That's a lot of tasks started from here. Please try again in a little while." : e?.status === 403 && !demoTaskStart ? "We couldn't confirm this came from a person. Please try again and tick the box when it appears. If it keeps happening, turn off any ad blocker or VPN." : "Couldn't continue. Try again.");
       return false;
     } finally {
       setBusy(false);
