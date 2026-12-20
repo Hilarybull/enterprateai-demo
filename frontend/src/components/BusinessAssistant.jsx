@@ -26,6 +26,17 @@ import { replyMarkup } from "../lib/replyMarkup";
 import { composerSuggestions } from "../lib/chatSuggestions";
 import "./agent/AgentChat.css";
 
+// QA 19 Dec: what a task makes, said in its own word; the document asked for ("quotation?") is never one of its lines, and a
+// reply about the conversation ("try again", "quotation, not invoice") is never a customer's name. The server reads them the same way.
+const DOC_NOUN = { new_invoice: "invoice", enquiry_to_quote: "quotation", quote_to_cash: "invoice", new_purchase_order: "purchase order",
+  supplier_bill: "bill", new_proposal: "proposal", new_contract: "contract", receipt_send: "receipt", credit_note: "credit note" };
+const DOC_WORDS = "(?:quotations?|quotes?|invoices?|receipts?|proposals?|contracts?|bills?|purchase orders?|orders?|documents?|estimates?)";
+const NOT_AN_ITEM = new RegExp(`^\\W*(?:(?:a|an|the|my|new|this|that)\\s+)*${DOC_WORDS}(?:\\s+(?:for|to)\\b.*)?\\W*$`, "i");
+const NOT_A_NAME = new RegExp(`^\\W*(?:try again|again|retry|redo|start (?:again|over)|complete|completed|done|finish(?:ed)?|that'?s (?:all|it)|ok(?:ay)?|yes|no|nope|thanks?(?: you)?|hello|hi|hey|help|why|what|where|where(?:'s| is) it|${DOC_WORDS}|.*\\bnot (?:an? )?${DOC_WORDS})\\W*$`, "i");
+// A reply that is about the task, not an answer to its question ("where's the invoice I asked for", "why is it not created?",
+// "quotation, not invoice"): the owner is told where the task stands, and the question is asked again with what is held kept
+const ABOUT_THE_TASK = new RegExp(`^(?:where(?:'s| is| are)?|why|what happened|how come|did you|have you|are you|is it|it'?s not|nothing (?:is )?happening|still)\\b|\\bnot (?:an? )?${DOC_WORDS}\\b|\\b(?:i (?:just )?asked|you (?:didn'?t|did not|haven'?t|have not|keep|are not|aren'?t))\\b`, "i");
+
 // The mockup's four (the owner, 27 Oct): each goes to its own page's conversation, or is answered here
 const STARTER_PROMPTS = ["I need funding", "Validate a new idea", "Am I ready to launch?", "Draft a quotation"];
 const PublicTenders = lazy(() => import("./marketplace/PublicTenders"));
@@ -373,8 +384,10 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
           ...(cards.length ? {cards,link:null,links:[]} : {link:reply.runId ? `/agent/runs/${reply.runId}` : null,links}),
           ...(reply.runId ? {follow:{run_id:reply.runId,done:true}} : {}),
           prompts: workflowServicePrompts(reply.completedRun)};
+        // QA 19 Dec ("Quotation … is ready" shown above the questions that made it): the result is said where the conversation
+        // is now, at the end, and its "Working on it…" placeholder taken away, never written back into an older place
         const at = prev.findIndex(item => item.follow?.run_id === reply.runId && !item.follow.done);
-        return at < 0 ? [...prev,message] : prev.map((item,index) => index === at ? message : item);
+        return at < 0 ? [...prev,message] : [...prev.filter((_item,index) => index !== at),message];
       });
     },
     onChanged: () => window.dispatchEvent(new CustomEvent("ea:credits:refresh")),
@@ -404,10 +417,12 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     const keys = (list) => list.map((f) => f.key).join("|");
     if (run?.id && taskAsk.current?.runId === run.id && keys(taskAsk.current.fields) === keys(fields)) return;
     // Items the owner already named ("Service is SAP S4HANA Material Management") are kept, waiting only for their price (the owner, 11 Nov)
-    const said = (f) => (f.suggested || []).filter((r) => r.product_id || String(r.name || "").trim() || Number(r.unit_price)>0)
+    const said = (f) => (f.suggested || []).filter((r) => r.product_id || (String(r.name || "").trim() && !NOT_AN_ITEM.test(String(r.name).trim())) || (!String(r.name || "").trim() && Number(r.unit_price)>0))
       .map((r) => ({ product_id: r.product_id || null, name: r.product_id ? "" : String(r.name).trim(), quantity: Number(r.quantity) || 1, unit_price: r.unit_price ?? "", other: !r.product_id, label: r.name }));
     const values = Object.fromEntries(fields.map((f) => [f.key, f.type === "line_items" ? (known(f) ? f.default : said(f)) : questionDefault(f)]));
-    taskAsk.current = { fields, values, answer, discard, at: 0, lead: question.question || "", filled: new Set(), runId: run?.id || null };
+    // What the task makes, in the owner's words: never "invoice" for a quotation (QA 19 Dec)
+    const noun = DOC_NOUN[run?.workflow_key || run?.capability] || (/quotation|quote/i.test(question.question || "") ? "quotation" : /invoice/i.test(question.question || "") ? "invoice" : "document");
+    taskAsk.current = { fields, values, answer, discard, at: 0, lead: question.question || "", filled: new Set(), runId: run?.id || null, noun };
     setWorking(false);      // waiting for the owner now, never "Working on it…" (the owner, 29 Oct)
     askTaskNext(true);
   }
@@ -495,25 +510,54 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     if (/^keep going[.!]?$/i.test(t)) { askTaskNext(); return; }
     // QA 18 Dec (defect 7): a whole sentence is never taken as a name, an email, an amount or a choice; the owner is asked
     // whether they meant to leave the form
+    const noun = a.noun || "document";
+    const plain = t.replace(/[’‘]/g, "'");
+    // QA 19 Dec ("where's the invoice I just asked you to create", "quotation, not invoice..."): a reply about the task is
+    // answered with where it stands, everything given so far kept, and its question asked again, never read as an answer
+    if (ABOUT_THE_TASK.test(plain) && !/^\d/.test(plain)) {
+      const kind = new RegExp(`\\bnot (?:an? )?${DOC_WORDS}\\b`, "i").test(plain);
+      const have = a.fields.filter((g) => a.filled.has(g.key) && shows(g, a.values) && !questionIsEmpty(g, a.values[g.key]) && g.key !== "customer_id")
+        .map((g) => `${g.label}: ${taskSummary(a, g, a.values[g.key]) || a.values[g.key]}`);
+      const status = kind ? `Yes, this is a ${noun}.` : `Your ${noun} isn't created yet: it's made as soon as I have what it needs.`;
+      say(`${status}${have.length ? ` So far: ${have.join("; ")}.` : ""} ${askFor(f)}${f.type === "line_items" ? " Pick from your catalogue, or type them: 3 x item at 150." : ""}`,
+        [...chipsFor(f, a.values), { label: "Leave this form", prompt: "Leave this form" }]);
+      return;
+    }
     const shortField = ["customer", "email", "number", "date", "choice", "text"].includes(f.type) || /name$/.test(f.key);
     if (shortField && (t.split(/\s+/).length > 7 || /\?\s*$/.test(t))) {
       say("That looks like a new request rather than an answer to this question. Do you want to leave this form?",
         [{ label: "Leave this form", prompt: "Leave this form" }, { label: "Keep going", prompt: "Keep going" }]);
       return;
     }
-    const finishedItems=/^(?:that'?s all|that is all|all done|done|nothing (?:more|else)|no more|no(?:,? thanks)?|finish|go ahead|create (?:it|the invoice|the quote))(?:[,;.!\s]+(?:please|thanks|thank you|create it|go ahead|finish|prepare it))*[,;.!\s]*$/i.test(t.replace(/[’‘]/g,"'"));
+    // A name question answered with something about the conversation ("try again") is asked again, never saved as a customer
+    if ((f.type === "customer" || /name$/.test(f.key)) && NOT_A_NAME.test(plain)) {
+      say(`I need the ${f.type === "customer" || /customer/.test(f.key) ? "customer's" : ""} name here. ${askFor(f)}`.replace(/\s+/g, " "), chipsFor(f, a.values));
+      return;
+    }
+    const finishedItems=/^(?:that'?s (?:all|it)|that is (?:all|it)|all done|done|complete|completed|(?:the )?list is complete|it'?s complete|nothing (?:more|else)|no more|no(?:,? thanks)?|finish(?:ed)?|go ahead|proceed|ok(?:ay)?|create (?:it|the \w+(?: \w+)?)|prepare it|make it)(?:[,;.!\s]+(?:please|thanks|thank you|create it|go ahead|finish|prepare it|proceed))*[,;.!\s]*$/i.test(plain);
     const barePrice=/^(?:[£$€₦]\s*)?\d[\d,.]*\s*(?:each|per unit)?[.!\s]*$/i.test(t);
-    if(a.runId && f.type==="line_items" && !finishedItems && !barePrice) {
+    // QA 19 Dec ("1 x Short stay" answered "I haven't changed the invoice items" three times): lines written plainly, a
+    // catalogue item or a priced line, are taken as written; the AI reads only what isn't plain, and is never the only way in
+    const readHere = f.type === "line_items" ? linesFromText(t, f.catalogue || []).filter((r) => r.product_id || !NOT_AN_ITEM.test(String(r.name || "").trim())) : [];
+    // ...except while an amount already given waits for what it is for ("It is House Agency" for the £300 held): that reply
+    // describes the held line, read with the amount kept
+    const holdingAmount = (a.values[f.key] || []).some((r) => !r.product_id && !String(r.name || "").trim() && Number(r.unit_price) > 0);
+    const plainLines = !holdingAmount && readHere.length > 0 && readHere.every((r) => r.product_id || Number(r.unit_price) > 0);
+    if(a.runId && f.type==="line_items" && !finishedItems && !barePrice && !plainLines) {
       setLoading(true);
+      const askAgain = () => say(`I couldn't find an item in that. What should this ${noun} include? Type it like 2 x consultation at 150, or pick from your catalogue.`, chipsFor(f, a.values));
+      const takeHere = () => {
+        if (!readHere.length) { askAgain(); return; }
+        a.values[f.key] = [...(a.values[f.key] || []).filter((r) => (r.product_id || r.name) && Number(r.unit_price) > 0), ...readHere];
+        if (readHere.some((r) => !(Number(r.unit_price) > 0))) { askTaskNext(); return; }
+        say(`Added: ${taskSummary(a, f, readHere)}. Anything else?`, chipsFor(f, a.values));
+      };
       apiRequest(`/workflow-runs/${a.runId}/read`,"POST",{text:t,answers:a.values,field:f.key}).then(result=>{
         if(taskAsk.current!==a) return;
-        if(result?.by==="unavailable") {
-          say("I couldn't read that reply with the AI service just now. Your previous answers are kept. Please try again."); return;
-        }
-        const lines=result?.values?.[f.key];
-        if(!Array.isArray(lines) || !lines.length) {
-          say("I haven't changed the invoice items. Please tell me what you're charging for, or say that’s all if the list is complete."); return;
-        }
+        if(result?.by==="unavailable") { takeHere(); return; }      // the AI unreachable: what the reply plainly says still counts
+        const lines=(result?.values?.[f.key] || []).filter?.((line) => line.product_id || !NOT_AN_ITEM.test(String(line.name || "").trim()));
+        // nothing read by the AI: a line written as one ("2 x short stay") is still taken, anything else asked for again
+        if(!Array.isArray(lines) || !lines.length) { if (/^\s*\d{1,5}\s*(?:x|×|\*)\s*\S/i.test(t)) takeHere(); else askAgain(); return; }
         const held=a.values[f.key] || [];
         const explicit=linesFromText(t,[]);
         const merged=lines.map((line,index)=>{
@@ -530,7 +574,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         const checked=checkLines(f,a.values[f.key]);
         if(checked.error) {askTaskNext();return;}
         say(`Added: ${taskSummary(a,f,merged)}. Anything else?`,chipsFor(f,a.values));
-      }).catch(()=>say("I couldn't read that reply just now. Your previous answers are kept. Please try again.")).finally(()=>setLoading(false));
+      }).catch(()=>{ if (taskAsk.current === a) takeHere(); }).finally(()=>setLoading(false));
       return;
     }
     // name and items from one answer: "Food quotation @$500 for Luke" is Luke; "mark, 2 fishes @ $300 each" is Mark (31 Oct)
@@ -571,7 +615,10 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     } else if (f.type === "line_items") {
       if (finishedItems) {
         const checked = checkLines(f, a.values[f.key] || []);
-        if (checked.error) { say(checked.error, chipsFor(f, a.values)); return; }
+        if (checked.error && !(a.values[f.key] || []).length) {
+          say(`There's nothing on this ${noun} yet. What should it include? Type it like 2 x consultation at 150, or pick from your catalogue.`, chipsFor(f, a.values)); return;
+        }
+        if (checked.error) { askTaskNext(); return; }      // the line still missing its price or description is asked for by name
         a.filled.add(f.key);
         a.at += 1; askTaskNext(); return;
       }
@@ -594,10 +641,11 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         say(`Added: ${taskSummary(a, f, a.values[f.key])}. Anything else?`, chipsFor(f, a.values));
         return;
       }
-      const rows = linesFromText(t, f.catalogue || []);
-      if (!rows.length) { say(waiting ? `What's the price for ${waiting.label || waiting.name}? Type the amount, for example 1500.` : "I couldn't read an item there. Try: 3 x office deep clean at 150.", waiting ? [] : chipsFor(f, a.values)); return; }
+      const rows = linesFromText(t, f.catalogue || []).filter((r) => r.product_id || !NOT_AN_ITEM.test(String(r.name || "").trim()));
+      if (!rows.length) { say(waiting ? `What's the price for ${waiting.label || waiting.name}? Type the amount, for example 1500.` : `I couldn't find an item in that. What should this ${noun} include? Try: 3 x office deep clean at 150.`, waiting ? [] : chipsFor(f, a.values)); return; }
       // Lines typed in full replace the one still waiting for its price
       a.values[f.key] = [...(a.values[f.key] || []).filter((r) => (r.product_id || r.name) && Number(r.unit_price) > 0), ...rows];
+      if (rows.some((r) => !(Number(r.unit_price) > 0))) { askTaskNext(); return; }      // its price asked for straight away
       say(`Added: ${taskSummary(a, f, rows)}. Anything else?`, chipsFor(f, a.values));
       return;
     } else if (!f.required && LATER.test(t)) value = "";      // "later", "not now", "no email": left empty, never kept as the answer (the owner, 11 Nov)
@@ -1020,6 +1068,19 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         content: `${risk.customer} makes up ${Number(risk.share).toFixed(1)}% of your customer revenue. That's a concentration risk.`, cards: [{ type: "risk" }] }]);
       return;
     }
+    // QA 19 Dec, traced from the testers' sessions ("where's the invoice I just asked you to create" threw the form away with
+    // every answer in it, then asked "Which customer is it for?" again): a question about the task in progress is answered
+    // from the task itself, where it stands and what it still needs, with everything given so far kept
+    if (taskAsk.current && ABOUT_THE_TASK.test(question.replace(/[’‘]/g, "'"))) {
+      setInput("");
+      answerTask(question);
+      return;
+    }
+    // Any other question asked on the way ("what's my VAT rate?") is answered, and the form waits with its answers kept;
+    // only a request for other work ("create an invoice for Joe", "add a customer") sets it aside
+    const aside = Boolean(taskAsk.current) && TASK_ASIDE.test(question) && !LEAVES_FORM.test(question)
+      && !/\b(?:create|draft|make|prepare|generate|write|start|raise|issue|send|record|add)\b/i.test(question);
+    const heldTask = aside ? taskAsk.current : null;
     // Whatever was priced and waiting gives way to a new request too, never "nothing was started" and the request dropped
     if (NEW_REQUEST.test(question) && !/^\s*(?:start|yes|go ahead)\b/i.test(question)) { confirming.current = null; landingTask.current = null; asking.current = null; }
     if (taskAsk.current && !TASK_ASIDE.test(question) && !NEW_REQUEST.test(question) && !LEAVES_FORM.test(question)) {      // only a plausible answer goes into a task field
@@ -1027,12 +1088,14 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       answerTask(question);
       return;
     }
-    if (taskAsk.current && (NEW_REQUEST.test(question) || LEAVES_FORM.test(question))) {
+    let setAside = null;      // said after the request it gave way to, and kept when the conversation is written below (QA 19 Dec)
+    if (taskAsk.current && !aside && (NEW_REQUEST.test(question) || LEAVES_FORM.test(question))) {
       // QA 18 Dec (defect 7): a new request leaves the form; nothing from it is saved, and the owner is told
       const left = taskAsk.current;
       taskAsk.current = null;
       left.discard?.();
-      push({ role: "assistant", at: new Date().toISOString(), content: "I've set the earlier form aside. Nothing from it was created or sent." });
+      setAside = { role: "assistant", at: new Date().toISOString(), content: "I've set the earlier form aside. Nothing from it was created or sent." };
+      push(setAside);
     }
     // Start or Not now on a price said before a reload: kept on its message (the owner, 1 Nov: "no response")
     if (!confirming.current && !NEW_REQUEST.test(question) && messages[messages.length - 1]?.confirm) {
@@ -1076,7 +1139,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       setInput("");
       return;
     }
-    const nextMessages = [...(fresh ? [{ role: "assistant", content: intro }] : messages), { role: "user", content: question, at: new Date().toISOString() }];
+    const nextMessages = [...(fresh ? [{ role: "assistant", content: intro }] : messages), { role: "user", content: question, at: new Date().toISOString() }, ...(setAside ? [setAside] : [])];
     const trimmedMessages = nextMessages.slice(-20);
     setMessages(trimmedMessages);
     setInput("");
@@ -1103,6 +1166,11 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         return;
       }
       await deliver(routed, agentBusinessId, question, chatId);
+      if (heldTask && taskAsk.current === heldTask) {      // the side question answered: back to the task, where it was
+        const f = heldTask.fields[heldTask.at];
+        if (f) setMessages((prev) => [...prev, { role: "assistant", at: new Date().toISOString(),
+          content: `Back to your ${heldTask.noun || "task"}: ${askFor(f)}`, prompts: [...chipsFor(f, heldTask.values), { label: "Cancel", prompt: "Cancel" }] }]);
+      }
       window.dispatchEvent(new CustomEvent("ea:credits:refresh"));      // tasks and written answers use credits
       requestAnimationFrame(() => {
         listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight, behavior: "smooth" });

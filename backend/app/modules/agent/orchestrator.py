@@ -1359,6 +1359,15 @@ class Orchestrator:
         asks = len([f for f in fields if not f.get("show_if")])
         return {"kind": "needs_input", "message": f"Happy to draft your business plan. {'One quick question' if asks == 1 else 'Two quick questions'} so it fits.", "fields": fields}
 
+    async def _open_for(self, business_id: str, workflow_key: str) -> set[str]:
+        """The invoices that already have this kind of task open (prepared, waiting for approval or running): never started twice."""
+        try:
+            runs = await self.rt.store.list_runs(business_id, limit=200) or []
+        except Exception:      # noqa: BLE001 - nothing known open: every invoice is a candidate
+            return set()
+        return {str((r.get("state") or {}).get("invoice_id") or ((r.get("state") or {}).get("params") or {}).get("invoice_id") or "")
+                for r in runs if r.get("workflow_key") == workflow_key and r.get("status") not in RUN_TERMINAL} - {""}
+
     async def _targets(self, req: AgentRequest, wf: WorkflowDefinition, actor: Actor) -> dict:
         """Resolve what the workflow should act on. Never guesses between several candidates."""
         p = dict(req.params or {})
@@ -1466,7 +1475,7 @@ class Orchestrator:
                 return {"runs": [p]}
             policy = await self.rt.store.get_policy(req.business_id)
             overdue = bz.eligible_for_reminder(data, policy, self.rt.clock())
-            if overdue:
+            if overdue:      # a reminder already open for one of these is returned, not made again, when the runs are created
                 return {"runs": [{**p, "invoice_id": i["id"]} for i in overdue[:10]]}
             if req.source_channel not in ("text", "voice", "ui_action"):
                 return {"kind": "answer", "message": "No overdue invoices are eligible for a reminder right now."}
@@ -1497,8 +1506,24 @@ class Orchestrator:
                 return {"runs": [p]}
             waiting = [i for i in invoices if not i.get("archived")
                        and any(not (pm.get("receipt") or {}).get("sent_at") for pm in (i.get("payments") or []))]
-            if waiting:
-                return {"runs": [{**p, "invoice_id": i["id"]} for i in waiting[:10]]}
+            # QA 19 Dec ("need a receipt" started 4 receipts, and "receipt" again 4 more for the same invoices): an invoice
+            # whose receipt is already waiting is never started again, and a person is asked which one, never given all
+            held = await self._open_for(req.business_id, "receipt_send")
+            fresh = [i for i in waiting if str(i.get("id")) not in held]
+            if waiting and not fresh:
+                return {"kind": "answer", "message": ("The receipt for that payment is already prepared and waiting for your approval in Needs Approval."
+                                                      if len(waiting) == 1 else "A receipt for each recorded payment is already prepared and waiting for your approval in Needs Approval."),
+                        "actions": [{"label": "Open Needs Approval", "to": "/agent?tab=needs_approval"}]}
+            if fresh and req.source_channel in ("text", "voice") and len(fresh) > 1:
+                def _label(i: dict) -> str:
+                    paid = sum(float(pm.get("amount") or 0) for pm in (i.get("payments") or []) if not (pm.get("receipt") or {}).get("sent_at"))
+                    return " · ".join(x for x in (str(i.get("reference") or i.get("invoice_number") or str(i["id"])[:8]), str(i.get("customer_name") or ""),
+                                                  f"{paid:,.2f} paid" if paid else "") if x)
+                return {"kind": "needs_input", "message": f"{len(fresh)} payments are waiting for a receipt. Which invoice is this receipt for?",
+                        "fields": [{"key": "invoice_id", "label": "Invoice", "type": "choice", "required": True,
+                                    "options": [{"value": i["id"], "label": _label(i)} for i in fresh[:20]]}]}
+            if fresh:
+                return {"runs": [{**p, "invoice_id": i["id"]} for i in fresh[:10]]}
             if req.source_channel not in ("text", "voice", "ui_action"):
                 return {"kind": "answer", "message": "There are no confirmed payments waiting for a receipt."}
             from app.modules.agent import newdocs

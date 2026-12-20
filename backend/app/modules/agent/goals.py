@@ -2911,9 +2911,18 @@ async def prepare(store: SessionStore, session: dict, orch, user_id: str, email:
                 handoff.update({"to": f"/dashboard?task={run['id']}", "run_id": run["id"]})
                 noun = {"create_invoice": "invoice", "create_quotation": "quotation"}.get(session.get("goal_key") or "")
                 if noun:      # said on the dashboard when the draft opens for review
-                    who = (session.get("inputs") or {}).get("customer")
+                    asked_for = (session.get("inputs") or {}).get("customer")
+                    # QA 19 Dec ("Your invoice for Obi is drafted" when the owner asked for Ruth): the document is named by the
+                    # customer actually on it, never by what was asked for, and an earlier document is never passed off as new
+                    st = run.get("state") or {}
+                    on_it = (st.get("answers") or {}).get("customer_name") or st.get("customer_name")
+                    who = on_it or asked_for
                     whose = f" for {who}" if who else ""
-                    if run.get("status") == "awaiting_approval":
+                    differs = bool(on_it and asked_for and " ".join(str(on_it).lower().split()) != " ".join(str(asked_for).lower().split()))
+                    if out.get("duplicate") and differs:
+                        handoff.update({"ready": False, "ready_message": f"Nothing new was started: this request matched your earlier {noun} for {on_it}. "
+                                                                         f"Tell me again what the {noun} for {asked_for} should include and I'll prepare it."})
+                    elif run.get("status") == "awaiting_approval":
                         later = (run.get("state") or {}).get("email_needed")
                         handoff.update({"ready": True, "ready_message": f"Your {noun}{whose} is ready to review." + (" Add their email to send it." if later else "")})
                     elif run.get("reason_code") == "invalid_customer_destination" or _answers_for_task(session).get("email_later"):

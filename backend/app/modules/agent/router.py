@@ -1280,7 +1280,9 @@ async def _submit_request(body: AgentRequestIn, user: dict):
         # owner, 29 Oct: "receipt" became "I'll attach it to your pot selling launch plan")
         from app.modules.agent.intent import _GOAL_RULES as _task_rules
         _TASKS = {"receipt_send", "new_invoice", "enquiry_to_quote", "quote_to_cash", "payment_followup", "new_contract", "new_proposal", "new_purchase_order", "business_plan_draft"}
-        matched_task = any(cap in _TASKS and rx.search(body.text) for cap, rx in _task_rules)
+        from app.modules.agent.intent import is_status_question as _status_q
+        # QA 19 Dec: "where's the invoice I asked for" is asked about, never started again
+        matched_task = not _status_q(body.text) and any(cap in _TASKS and rx.search(body.text) for cap, rx in _task_rules)
         semantic_task = None
         if body.page and not direct_plan_task and not matched_task:
             # A module Assistant must understand an answer in context too. For example, the owner may

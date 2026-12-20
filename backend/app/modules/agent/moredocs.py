@@ -19,6 +19,9 @@ from app.modules.agent.newdocs import (
 )
 from app.modules.agent.tools import _asked_currency, _currency, _customers, _products, product_cost, product_price, valid_email
 
+# An amount said as what something costs the business ("cost is £500", "costs me 20", "cost of sales 30"), never its price
+_SAID_AS_COST = re.compile(r"\b(?:cost(?:s|ing)?(?:\s+(?:me|us))?|cost of sales|unit cost|buying price)\b", re.I)
+
 
 def _doc(key: str, title: str, noun: str, details, kind: str, send_tool: str, id_key: str, after: str) -> WorkflowDefinition:
     """A document that is worked out, drafted, and sent after approval."""
@@ -384,7 +387,8 @@ async def update_record_step(ctx):
         if email and kind != "item":
             current["email"] = email.group(0).rstrip(".")
         if amount is not None and kind == "item":
-            current["base_price"] = amount
+            # QA 19 Dec ("cost is £500" saved as the price): an amount said as the cost is the cost, never the selling price
+            current["cost_of_sales" if _SAID_AS_COST.search(text) else "base_price"] = amount
         return WaitForInput(f"What should change on {rec['name']}?", [
             {"key": f, "label": lab, "type": typ, "required": f == "name", "default": current.get(f) if current.get(f) is not None else ""} for f, lab, typ in spec])
     name = str(a.get("name") or rec.get("name") or "").strip()

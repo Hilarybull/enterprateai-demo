@@ -467,7 +467,10 @@ export function offerFor(text, offers) {
   if (!said) return null;
   if (_NO.test(text)) return all.find((o) => o.dismiss) || { dismiss: true };
   // A button named: "open it" for the only Open, "start a new launch plan", "fix allocations"
-  const named = live.find((o) => { const l = _plain(o.label); return said === l || (said.length > 3 && (said.includes(l) || l.includes(said))); })
+  // QA 19 Dec: "2 x Long stay" typed is never the "Long stay" button (sent as "1 x Long stay"): a number the owner typed that
+  // the button doesn't have is theirs, and their words are kept as they wrote them
+  const ownNumber = (l) => (said.match(/\d+/g) || []).some((d) => !(l.match(/\d+/g) || []).includes(d));
+  const named = live.find((o) => { const l = _plain(o.label); return said === l || (said.length > 3 && !ownNumber(l) && (said.includes(l) || l.includes(said))); })
     || (/^\s*open\b/i.test(text) ? live.filter((o) => /^open\b/i.test(o.label)).length === 1 && live.find((o) => /^open\b/i.test(o.label)) : null);
   if (named) return named;
   return _isYes(text) ? live[0] : null;

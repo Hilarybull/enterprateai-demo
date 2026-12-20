@@ -171,7 +171,20 @@ def is_question(text: str) -> bool:
     """A message asking about the business ("how many invoices do I have?", "which customers owe me?"), never one asking for
     something to be done ("can you send Joe a reminder?", "create an invoice")."""
     body = str(text or "").strip()
-    return bool(body) and bool(_ASKED.search(body) or body.endswith("?")) and not _TOLD.search(body)
+    return bool(body) and (is_status_question(body) or (bool(_ASKED.search(body) or body.endswith("?")) and not _TOLD.search(body)))
+
+
+# QA 19 Dec ("where's the invoice I just asked you to create" started another invoice, and lost the one in progress): asking
+# about work already asked for is answered with where it stands, never taken as a new request because it says "create"
+_STATUS = re.compile(
+    r"^\s*(?:(?:so|ok(?:ay)?|hey|and|but)[,\s]+)?(?:where(?:'s| is| are|s)?\b|why (?:are|is|isn'?t|aren'?t|have|haven'?t|has|hasn'?t|did|didn'?t|was|wasn'?t|do|don'?t|does|doesn'?t|can'?t|won'?t)\b|"
+    r"did (?:you|it)\b|have you\b|has it\b|is it (?:done|ready|created|there|finished|sent)\b|what happened\b|any (?:update|news|progress)\b|"
+    r"how far\b|status of\b)", re.I)
+
+
+def is_status_question(text: str) -> bool:
+    """ "where's the invoice I just asked for?", "why are you not creating the quotation?", "did you create it?" """
+    return bool(_STATUS.search(str(text or "")))
 
 
 def rule_capability(text: str, supported: list[str]) -> str | None:
@@ -180,7 +193,7 @@ def rule_capability(text: str, supported: list[str]) -> str | None:
     body = (text or "").strip()
     from app.modules.agent.goals import _typos_fixed
     body = _typos_fixed(body)      # "create an invocie" read as meant, on every Agent surface (the owner, 24 Oct)
-    if not body:
+    if not body or is_status_question(body):
         return None
     if _QUESTION.search(body) and not _ACTION.search(body) and not re.search(r"\bwhat (happens )?if\b|\bwhat happens to\b.{1,40}\bif\b", body, re.I):
         # A4: a question is answered, not acted on, unless a task exists to answer exactly that question (which of my

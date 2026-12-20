@@ -91,7 +91,8 @@ SCHEMAS: dict[str, list[dict]] = {
                            _f("cost", "money", "What it costs to deliver, if said.", "costs me £20")],
     "update_record": [_f("record", "record", "Which existing customer, supplier or catalogue item is being changed: by its id.", "Bookkeeping", "Nova Labs"),
                       _f("name", "text", "The new name, if it is being renamed.", "rename it to Monthly bookkeeping"),
-                      _f("base_price", "money", "The new price, if the price is changing.", "change the price to £70"),
+                      _f("base_price", "money", "The new selling price, only if the selling price is changing. An amount said as a cost is never the price.", "change the price to £70"),
+                      _f("cost_of_sales", "money", "What the item costs the business to deliver, only if said as a cost ('cost is £500', 'costs me £20').", "cost is £500"),
                       _f("email", "email", "The new email address, if it is changing.", "new email dana@nova.co.uk")],
     "marketplace_profile": [_f("description", "text", "What the business does, for its Marketplace profile, if said.", "domestic and office cleaning"),
                             _f("service_area", "text", "Where it works, if said.", "Leeds and Bradford"),
@@ -120,6 +121,13 @@ _SYSTEM = (
     "recurs ('£450 a month') is price_amount 450 with price_every month, never a one-off total; how long it runs ('for 12 "
     "months') is the term.\n"
     "- Names can contain 'to', 'for', 'from' or 'and' ('Back to Basics Ltd', 'Smith and Sons'): keep the whole name.\n"
+    "- The kind of document asked for ('quotation', 'quote', 'invoice', 'receipt', 'proposal', 'bill', 'order') is never an "
+    "item: in 'can you create a quotation?' items is null. A reply about the conversation itself ('try again', 'complete', "
+    "'that's all', 'quotation, not invoice', 'where is it?') is never a name, an item or any other value: those fields are null.\n"
+    "- A selling price and a cost are different fields: an amount said as a cost ('cost is £500', 'costs me £20') is the cost, "
+    "never the price.\n"
+    "- A short follow-up answers the question that was asked: '1 x Short stay' asked for items is one line, Short stay, "
+    "quantity 1, with the catalogue's id when it matches.\n"
     "- For a field of type customer, vendor, item, record, invoice or quote, give the id of the matching record when one "
     "matches; otherwise give the name as written.\n"
     "- money: a number (no symbol). date: the words as said (\"today\", \"next Friday\", \"1 November\"). period: one of "
@@ -322,7 +330,7 @@ def check(capability: str, raw: dict, message: str, records: dict, today: date) 
         elif kind in ("customer", "vendor"):
             rid, name = _match(value, span, records.get("customers" if kind == "customer" else "vendors") or [], "name")
             extra = {"record_id": rid} if rid else {}
-            value = name if (rid or said_in(name, message)) else None
+            value = name if (rid or (said_in(name, message) and not not_a_name(name))) else None
         elif kind == "item":
             rid, name = _match(value, span, records.get("items") or [], "name")
             value, extra = (rid, {"name": name}) if rid else (None, {})
@@ -341,12 +349,21 @@ def check(capability: str, raw: dict, message: str, records: dict, today: date) 
         elif kind == "items":
             lines = []
             for line in value if isinstance(value, list) else []:
-                if not isinstance(line, dict) or not said_in(line.get("span") or line.get("name"), message):
+                if not isinstance(line, dict):
+                    continue
+                # QA 19 Dec ("1 x Short stay" read as nothing): a catalogue item given by its id is the owner's item when its
+                # own name is in what they wrote
+                given = next((r for r in records.get("items") or [] if str(r.get("id")) in (str(line.get("product_id") or ""), str(line.get("id") or ""), str(line.get("name") or ""))), None)
+                if given and said_in(given.get("name"), message) and not said_in(line.get("name"), message):
+                    line = {**line, "name": given["name"], "span": line.get("span") if said_in(line.get("span"), message) else given["name"]}
+                if not said_in(line.get("span") or line.get("name"), message):
                     continue
                 said_name = str(line.get("span") or line.get("name") or "").strip()
                 name = str(line.get("name") or "").strip()
                 if not said_in(name, message):
                     continue      # the line's name must be the owner's own words, never a catalogue name put in their place
+                if not_an_item(name):
+                    continue      # QA 19 Dec: "quotation?" from "can you create a quotation?" is the document asked for, never a line
                 # A catalogue item only when it is the same thing ("oven deep cleans" is the Oven deep clean on record);
                 # "deep cleans" is not "Oven deep clean", whatever id the model offered.
                 key = _item_key(name)
@@ -365,6 +382,8 @@ def check(capability: str, raw: dict, message: str, records: dict, today: date) 
             span = span or "; ".join(l["name"] for l in lines or [])
         else:
             value = str(value).strip()
+            if kind == "name" and not_a_name(value):
+                continue
             if not said_in(value, message) and kind in ("name", "text"):
                 # The owner's own words, never the model's: a paraphrase ("they want to know what we'd charge") is
                 # replaced by the span it came from, which is checked to be in the message.
@@ -373,6 +392,25 @@ def check(capability: str, raw: dict, message: str, records: dict, today: date) 
             continue
         out[f["key"]] = {"value": value, "confidence": round(confidence, 2), "span": span, **extra}
     return out
+
+
+_DOCUMENT_WORDS = r"(?:quotations?|quotes?|invoices?|receipts?|proposals?|contracts?|bills?|purchase orders?|orders?|documents?|estimates?)"
+_NOT_AN_ITEM = re.compile(r"^\W*(?:(?:a|an|the|my|new|this|that)\s+)*" + _DOCUMENT_WORDS + r"(?:\s+(?:for|to)\b.*)?\W*$", re.I)
+_CONTROL = re.compile(r"^\W*(?:try again|again|retry|redo|start (?:again|over)|cancel|stop|complete|completed|done|finish(?:ed)?|that'?s (?:all|it)|"
+                      r"ok(?:ay)?|yes|no|nope|thanks?(?: you)?|hello|hi|hey|help|why|what|where|where(?:'s| is) it|skip|later|none|n/?a|"
+                      r"not (?:an? )?" + _DOCUMENT_WORDS + r"|.*\bnot (?:an? )?" + _DOCUMENT_WORDS + r")\W*$", re.I)
+
+
+def not_an_item(name: Any) -> bool:
+    """The document asked for ("quotation?", "an invoice") or a reply about the conversation ("complete"), never a line."""
+    text = str(name or "").replace("’", "'").strip()
+    return not text or bool(_NOT_AN_ITEM.match(text) or _CONTROL.match(text))
+
+
+def not_a_name(name: Any) -> bool:
+    """A reply about the conversation ("try again", "quotation, not invoice") or a document word, never a customer's name."""
+    text = str(name or "").replace("’", "'").strip()
+    return not text or bool(_CONTROL.match(text) or _NOT_AN_ITEM.match(text))
 
 
 def _strip_article(text: str) -> str:
