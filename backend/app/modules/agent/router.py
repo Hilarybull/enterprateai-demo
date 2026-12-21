@@ -951,7 +951,8 @@ async def _validate_idea(user: dict, body, known: dict) -> dict | None:
     if answers.get("where") and not answers.get("location"):
         answers["location"] = answers["where"]
     idea = str(answers.get("description") or "").strip()
-    if not idea:
+    from app.modules.agent.orchestrator import _generic_ask
+    if not idea or _generic_ask(idea):      # "want to validate an idea" is the request, never the idea
         return None
     if _NOT_NOW.match(str(body.text or "")):
         return {"kind": "answer", "message": "No problem, nothing was started or charged.", "actions": [], "conversational": True}
@@ -1280,7 +1281,7 @@ async def _submit_request(body: AgentRequestIn, user: dict):
         # owner, 29 Oct: "receipt" became "I'll attach it to your pot selling launch plan")
         from app.modules.agent.intent import _GOAL_RULES as _task_rules
         _TASKS = {"receipt_send", "new_invoice", "enquiry_to_quote", "quote_to_cash", "payment_followup", "new_contract", "new_proposal", "new_purchase_order", "business_plan_draft"}
-        from app.modules.agent.intent import is_status_question as _status_q
+        from app.modules.agent.intent import asks_to_look as _status_q
         # QA 19 Dec: "where's the invoice I asked for" is asked about, never started again
         matched_task = not _status_q(body.text) and any(cap in _TASKS and rx.search(body.text) for cap, rx in _task_rules)
         semantic_task = None

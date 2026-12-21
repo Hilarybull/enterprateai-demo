@@ -183,7 +183,8 @@ sources, labelling estimates and assumptions; say it is ready only after creatio
 - Keep amounts tied to their own currency; a funding case and trading records may differ, which is not an error. Use \
 convert_currency for any conversion, never a rate from memory, and ask before saving a converted figure.
 - Connected accounts contribute only records actually imported into this business; never claim live access to an external \
-account. Get Marketplace listings with marketplace_listings."""
+account. Get Marketplace listings with marketplace_listings.
+- "There are proposal requests on the marketplace", "any requests I can bid for?" or "what's open on the marketplace?" is the owner asking you to look: read marketplace_listings (proposal_requests, and inbound_requests for ones sent to them) and list what is open with links. It is never a request to draft a proposal; offer to draft a reply to one they pick."""
 
 _ITEMS = {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["name", "quantity", "unit_price"],
                                       "properties": {"name": {"type": "string"}, "quantity": {"type": "number"},
@@ -249,13 +250,13 @@ TOOLS: list[dict] = [
     {"name": "work_on_launch", "description": "Do something on a launch plan (Launch Readiness) with the owner's request in their own words. Its reply, "
                                               "with its buttons and cards, goes to the owner as it is, prices said first.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["request"], "properties": {"request": {"type": "string"}}}},
-    {"name": "save_idea", "description": "Keep what they said about a business idea (only the fields they said) and get its free viability check back. Set new_idea true when the owner explicitly switches to a different idea; keep it false for follow-ups, wording changes and corrections to the same idea.",
+    {"name": "save_idea", "description": "Keep what they said about a business idea (only the fields they said) and get its free viability check back. description is what the business does, in their words: never the request itself (\"I want to validate an idea\" names no idea, so ask what the idea is first). Set new_idea true when the owner explicitly switches to a different idea; keep it false for follow-ups, wording changes and corrections to the same idea.",
      "input_schema": {"type": "object", "additionalProperties": False, "properties": {
          "new_idea":{"type":"boolean"},
          "demand":{"type":"string","enum":["assumption_only","market_research","enquiries","LOIs","paying_customers","repeat_paying_customers","paid_pilot"]},
          **{k: {"type": "string"} for k in ("description", "customer", "where", "problem")},
          **{k: {"type": "number", "description": "Numeric value only, without currency symbols, units or explanatory text."} for k in ("price", "cost", "monthly_sales", "capacity", "fixed_costs")}}}},
-    {"name": "run_idea_validation", "description": "The full Idea Validation of the saved idea. start false first: its price is said. start true only after their yes.",
+    {"name": "run_idea_validation", "description": "The full Idea Validation of the saved idea. Only once the owner has said what the idea is: a bare \"validate an idea\" is answered with one question asking what the idea is (or, when an idea is already saved, whether they mean that one, named, or a new one). start false first: its price is said. start true only after their yes.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["start"], "properties": {"start": {"type": "boolean"}}}},
     {"name": "write_business_plan", "description": "Write the business plan. purpose is who reads it (investors, a bank or lender, a grant, my own planning): "
                                                    "ask if not said. start false first (its price is said), start true only after their yes.",
@@ -269,8 +270,12 @@ TOOLS: list[dict] = [
     {"name": "revise_pending_item", "description": "Edit one pending item using the owner's natural-language change request. The edited draft stays in review and is not sent. Use the item ID from list_pending_items, and describe only changes the owner actually requested.",
      "input_schema": {"type": "object", "additionalProperties": False, "required": ["item_id", "instruction"],
                       "properties": {"item_id": {"type": "string"}, "instruction": {"type": "string"}}}},
-    {"name":"marketplace_listings", "description":"Read the business's Marketplace listing status or search public Marketplace listings, with page and total so you can fetch more matching listings when needed. Read-only; never publishes a listing.",
-     "input_schema":{"type":"object","additionalProperties":False,"required":["mode","search"],"properties":{"mode":{"type":"string","enum":["my_listing","search"]},"search":{"type":"string"}, "page":{"type":"integer","minimum":1}}}},
+    {"name":"marketplace_listings", "description":"Read the Marketplace. mode my_listing: this business's own listing status. "
+                                         "search: businesses listed on the Marketplace. proposal_requests: open requests for proposals that other businesses "
+                                         "published on the Marketplace, each with its link (use this for 'proposal requests', 'requests on the marketplace', "
+                                         "'jobs I can bid for'). inbound_requests: requests for quotation sent directly to this business. search narrows by words "
+                                         "('' for all); page and total let you fetch more. Read-only: never publishes, bids or drafts anything.",
+     "input_schema":{"type":"object","additionalProperties":False,"required":["mode","search"],"properties":{"mode":{"type":"string","enum":["my_listing","search","proposal_requests","inbound_requests"]},"search":{"type":"string"}, "page":{"type":"integer","minimum":1}}}},
     {"name":"research_business", "description":"Quote or start real research into comparable services, competitors, prices, customers or business risks using saved answers. First call with confirmed=false to show price; after agreement call with confirmed=true for the same goal. Returns actual research progress/results.",
      "input_schema":{"type":"object","additionalProperties":False,"required":["goal","confirmed"],"properties":{"goal":{"type":"string","enum":["test_idea","price_offer","more_customers","business_risks"]},"confirmed":{"type":"boolean"}}}},
     {"name": "coordinate_tasks", "description": "When the owner's message asks for more than one piece of work (for example add a customer, draft a "
@@ -457,6 +462,17 @@ async def readiness_status(orch, user: dict, business_id: str, kind: str) -> dic
     for entry, subject in zip(out, subjects[:5]):
         entry["pack"] = await pack_status(svc, business_id, subject, kind)
     return {kind: out or "none yet", **({"funding_options_found": [{"title": o["title"], "route": o.get("route"), "fit": o.get("fit"), "url": o.get("url"), "site": o.get("site"), "text": o.get("text"), "why": o.get("why")} for o in found]} if found else {})}
+
+
+async def _proposal_requests(service, business_id: str, search: str, page: int) -> dict:
+    """Open requests for proposals other businesses published on the Marketplace (the team, 20 Dec: "there are proposal
+    requests on the marketplace" started a new proposal instead), each short, with its page. This business's own are left out."""
+    got = await service.list_public_proposal_requests(search=search or None, page=page, page_size=10) or {}
+    items = [{"title": r.get("title"), "from": r.get("company_name"), "category": r.get("category"), "budget": r.get("budget_range"),
+              "deadline": r.get("deadline"), "about": " ".join(str(r.get("description") or "").split())[:240],
+              "link": f"/marketplace/request/{r.get('id')}"}
+             for r in got.get("items") or [] if str(r.get("workspace_id") or "") != str(business_id)]
+    return {"items": items, "total": got.get("total", len(items)), "page": page, "browse_all": "/marketplace"}
 
 
 async def _readiness_turn(orch, user: dict, business_id: str, request: str, *, launch: bool, history=None, selected_item=None) -> dict | None:
@@ -928,6 +944,13 @@ async def _use(orch, user: dict, business_id: str, known: dict, body, name: str,
             from app.modules.marketplace import service
             if args.get("mode") == "my_listing":
                 return await service.get_listing_status(user_id=user["id"],workspace_id=business_id)
+            if args.get("mode") == "proposal_requests":
+                return await _proposal_requests(service, business_id, str(args.get("search") or ""), max(1, int(args.get("page") or 1)))
+            if args.get("mode") == "inbound_requests":
+                got = await service.list_rfqs(user_id=user["id"], workspace_id=business_id) or {}
+                rows = got.get("items") if isinstance(got, dict) else got
+                return {"items": [{k: r.get(k) for k in ("id", "status", "customer_name", "customer_company", "items", "message", "needed_by", "created_at") if r.get(k) not in (None, "")}
+                                  for r in (rows or [])[:20] if isinstance(r, dict)], "total": len(rows or []), **({"locked": True} if isinstance(got, dict) and got.get("locked") else {}), "link": "/marketplace/sourcing"}
             return await service.list_marketplace(search=str(args.get("search") or ""),page=max(1, int(args.get("page") or 1)), page_size=12)
         if name == "research_business":
             from app.modules.agent import goal_router, first_value

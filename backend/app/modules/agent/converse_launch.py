@@ -538,7 +538,8 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
                 say, actions = offer_things_left(say, got, actions, researched, launch_ask(held) if researched else "", turns=turns)
     if plan and _ASKS_READY.search(str(text)):
         got["show"] = [*(got.get("show") if isinstance(got.get("show"), list) else []), "result"]      # the result, never only words
-    if not actions:
+    from app.modules.agent.converse import asks_owner
+    if not actions and not asks_owner(say):
         actions = suggested("launch", bool(plan))
     if plan and not keep:
         say = with_next_step(say, by_id.get(str(plan["id"])) or plan, actions)

@@ -327,7 +327,8 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
     if not actions and (got.get("buttons") or []) and not any(c["type"] == "choose" for c in cards):
         held = {**answers, **change}
         actions = [{"label": w, "kind": "explain", "prompt": w} for k, w in _ADD if held.get(k) in (None, "")][:3]
-    if not actions and not any(c["type"] == "choose" for c in cards):
+    from app.modules.agent.converse import asks_owner
+    if not actions and not any(c["type"] == "choose" for c in cards) and not asks_owner(say):
         from app.modules.agent.converse import suggested
         actions = suggested("idea", True)
     # The Idea Validation, the main flow, always a button beside the free result: never left for the owner to know to type

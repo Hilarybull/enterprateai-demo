@@ -113,14 +113,20 @@ async def run(orch, user: dict, body, known: dict, args: dict | None = None) -> 
             from app.modules.tenders import service as tenders
 
             query, stage = tenders.conversation_filters(text, args.get("query"), args.get("stage"))
-            matches_business = bool(re.search(r"\b(?:match\w*|recommend\w*|my business|our business|for me|for us|suit(?:able|ed) (?:to|for) (?:me|us))\b", text, re.I))
-            matched = None
+            matches_business = bool(re.search(r"\b(?:match\w*|recommend\w*|my business|our business|for me|for us|suit(?:able|ed) (?:to|for) (?:me|us)|(?:i|we) (?:can|could|should) (?:apply|bid|tender))\b", text, re.I)) \
+                and not re.search(r"\ball\b", text, re.I)      # "show all open tenders" is the whole list
+            matched, loose = None, False
             if matches_business and stage in {"open", "award"}:
                 from app.modules.tenders.recommendations import recommend
                 matched = await recommend(user_id, workspace_id, stage=stage, page_size=5)
                 items = [{**item, "status": stage} for item in matched["items"]]
                 total = matched["total"]
                 page = "/marketplace?tab=tenders&stage=" + stage
+                if not items and not matched.get("profile_needed"):
+                    # None fit the business closely: the open tenders are still shown, said as such (the team, 20 Dec: "I couldn't
+                    # find tenders" while the dashboard listed five)
+                    result = await tenders.search(query, stage, limit=5)
+                    items, total, matched, loose = result["items"], result.get("total", len(result["items"])), None, True
             else:
                 result = await tenders.search(query, stage, limit=5)
                 items = result["items"]
@@ -137,11 +143,12 @@ async def run(orch, user: dict, body, known: dict, args: dict | None = None) -> 
                 if item.get("amount") is not None:
                     details.append(f'{item.get("currency") or ""} {item["amount"]:,.2f}'.strip())
                 target = "/marketplace?tab=tenders&tender=" + quote(item["id"], safe="") if item.get("id") else page
-                lines.append(f'• [{item["title"]}]({target}) — ' + "; ".join(details))
+                lines.append(f'• [{item["title"]}]({target}): ' + "; ".join(details))
             label = {"open": "open tenders", "award": "awarded contracts", "closed": "closed tenders", "planning": "planned opportunities"}.get(stage, "tenders")
-            message = f'I found {total} {label}' + (" matching your business" if matches_business and matched else "") + "."
+            message = (f"None of the {label} match your business profile closely yet, so here are some of the {total} open now."
+                       if loose and items else f'I found {total} {label}' + (" matching your business" if matches_business and matched else "") + ".")
             if lines:
-                message += " Here are " + ("the closest matches" if matched else "some to explore") + ":\n\n" + "\n".join(lines)
+                message += ("\n\n" if loose else " Here are " + ("the closest matches" if matched else "some to explore") + ":\n\n") + "\n".join(lines)
             elif matched and matched.get("profile_needed"):
                 message = "Add your industry and services to your business profile so I can match relevant tenders. You can browse available tenders in Marketplace meanwhile."
                 page = "/marketplace?tab=tenders"

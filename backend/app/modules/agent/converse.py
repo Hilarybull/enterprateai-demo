@@ -31,7 +31,9 @@ _MANNER = (
     "whether they want an answer, a discussion, advice, clarification or an action, and whether they already told you. Reply to "
     "what they actually said: a greeting, a remark, a worry or an idea is a real message, and a conversational reply is often "
     "enough. Answer direct questions directly. Build on what was said; never restart, never ask for what is already known, and "
-    "notice corrections. Ask one question at a time, only when it genuinely helps. Let them change topic, interrupt or come back to something "
+    "notice corrections. Ask one question at a time, only when it genuinely helps, and never list or preview the questions "
+    "that will come after it. Keep replies short: two to four sentences unless they asked for detail; the cards under your "
+    "reply show the score and the items, so never repeat them in words. Let them change topic, interrupt or come back to something "
     "unfinished. Think ahead for them like a senior advisor: when you give a figure or a finding, say briefly what it means for "
     "the business, and when there is a clear next step, offer to take it (\"Shall I draft that for you?\"), without padding every "
     "reply with offers of help. Match length to substance: a sentence or two for simple messages, a well-organised answer when "
@@ -531,6 +533,17 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         # A one-line answer the model passed over ("I need it within 3 months", "It's a loan"): saved if the case doesn't hold it yet
         held = (case.get("data") if isinstance(case.get("data"), dict) else case) or {}
         change = {k: v for k, v in said_in_words(text, now.date()).items() if not held.get(k)}
+    if not case and not asking_which:
+        # No case yet: what they've said so far is kept across messages and only what is still missing is asked, one thing at
+        # a time (the team, 20 Dec: "I need funding", then "I'd like a grant", was asked amount, purpose and currency again)
+        so_far = start_need(mine.get("draft_need") or {}, change, str(text), turns, now, data)
+        if str(text).rstrip().endswith("?") and so_far == clean_change(mine.get("draft_need") or {}):
+            if so_far:
+                keep["draft_need"] = so_far      # a question of theirs is answered by the model; what was said stays held
+        else:
+            change = so_far
+            if not (change.get("target_amount") and change.get("purpose")):
+                return await _said(orch, user, business_id, text, need_question(change, data), [], now, keep={"draft_need": change})
     if change and (case or (change.get("target_amount") and change.get("purpose"))):
         doubt = _amount_doubt(change, case, str(text), data)
         if doubt:
@@ -591,7 +604,7 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         actions = with_do_all(actions, bool(case) and not done)
     if case and not keep:
         say, actions = offer_things_left(say, got, actions, turns=turns)
-    if not actions:
+    if not actions and not asks_owner(say):
         actions = suggested("funding", bool(case))
     if case and _ASKS_READY.search(str(text)):
         got["show"] = [*(got.get("show") if isinstance(got.get("show"), list) else []), "result"]      # the result, not words about it
@@ -605,6 +618,44 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
 
 
 _SAID_SCORE = re.compile(r"\b\d{1,3}(?:\.\d+)?\s*(?:/|out of)\s*100\b", re.I)
+
+_ASKED_AMOUNT = re.compile(r"\bhow much\b", re.I)
+_ASKED_PURPOSE = re.compile(r"\bwhat (?:is|will|would|'s)?\s*(?:it|the money|the funding)?\s*(?:be )?for\b|\bwhat it'?s for\b|\bwhat (?:will|would) you (?:use|spend)\b", re.I)
+_NOT_A_PURPOSE = re.compile(r"^\s*(?:yes|no|ok(?:ay)?|sure|i don'?t know|not sure|why|what|how|hi|hello|thanks?|thank you)\b", re.I)
+
+
+def start_need(held: dict, change: dict, text: str, turns: list, now: datetime, data: dict) -> dict:
+    """A funding need being put together before any case exists: what was held, plus what this message says (the model's
+    grounded reading, the words themselves, and a short answer to the question just asked, read as that answer)."""
+    out = {**(held or {}), **said_in_words(text, now.date()), **(change or {})}
+    asked = next((str(t.get("text") or "") for t in reversed(turns or []) if t.get("role") != "owner"), "")
+    t = str(text or "").strip()
+    if out.get("target_amount") is None and _ASKED_AMOUNT.search(asked):
+        figures = sorted(_figures_in(t))
+        if figures and figures[-1] > 0:
+            got = need_in(t, data)
+            out.update({k: v for k, v in got.items() if k in ("target_amount", "currency")})
+    if not out.get("purpose") and _ASKED_PURPOSE.search(asked) and len(t) <= 200 and not t.endswith("?") and not _NOT_A_PURPOSE.match(t):
+        words = re.sub(r"^(?:it'?s |it is |for |to )+", "", t, flags=re.I).strip(" .!")
+        if words and not re.fullmatch(r"[$£€₦]?\s*[\d,.]+\s*[km]?", words, re.I):
+            out["purpose"] = words[:300]
+    return clean_change(out)
+
+
+def need_question(need: dict, data: dict) -> str:
+    """What they said, acknowledged in a few words, and the one thing still needed, asked once (never the currency: the
+    business's own is used unless they say another)."""
+    from app.modules.agent.currency_conversion import display_money as money
+    from app.modules.agent import business as bz
+    kind = {"loan": "a loan", "grant": "a grant", "equity": "investors"}.get(str(need.get("route_preference") or ""))
+    amount = money(float(need["target_amount"]), str(need.get("currency") or bz.currency_of(data) or "GBP"))         if need.get("target_amount") is not None else None
+    said = f"{kind} of {amount}" if kind and amount else (kind or amount or "")
+    if need.get("purpose"):
+        said = f"{said} for {need['purpose']}".strip()
+    lead = f"Got it, {said}. " if said else ""
+    if need.get("target_amount") is None:
+        return lead + "How much do you need?"
+    return lead + "What will the money be for?"
 
 
 async def _true_score(orch, user: dict, business_id: str, say: str) -> str:
@@ -1081,7 +1132,9 @@ def offer_things_left(say: str, got: dict, actions: list[dict], researched: bool
         chip = {"label": "Draft the rest", "kind": "explain", "prompt": "Fill the rest for me"}
     else:
         # Said once in a conversation; the button stays (New-User Test L8)
-        if not any("off your hands" in str(t.get("text") or "") for t in (turns or [])):
+        # Not on top of a question just asked: the reply stays short and the button carries the offer (the team, 20 Dec:
+        # the launch reply was overwhelming)
+        if "?" not in str(say) and not any("off your hands" in str(t.get("text") or "") for t in (turns or [])):
             say = (f"{say} Want me to take them off your hands? I'll research each one, draft it and you just approve, so you're ready "
                    "sooner. Say go ahead and I'll show you the price first.")
         chip = {"label": "Go ahead", "kind": "explain", "prompt": "Do it all for me"}
@@ -1102,6 +1155,12 @@ def launch_ask(data: dict) -> str:
     if not (data or {}).get("target_date"):
         return "When do you want to launch? A date is fine, and I'll set the milestones and review date from it."
     return ""
+
+
+def asks_owner(say: str) -> bool:
+    """The reply ends on a question to the owner: they answer it, so no unrelated next-step buttons go under it (the team,
+    20 Dec: "I need funding" and "Am I ready to launch?" offered under "How much do you need?")."""
+    return str(say or "").rstrip().rstrip("*_ ").endswith("?")
 
 
 def suggested(topic: str, has_case: bool) -> list[dict]:

@@ -75,6 +75,10 @@ async def _save_idea(orch, business_id: str, args: dict) -> dict:
     from app.modules.agent import answer_memory, business as bz, first_value
     data = await orch.rt.business.load(business_id) or {}
     said = {k: args[k] for k in _IDEA_FIELDS if args.get(k) not in (None, "")}
+    # "Want to validate an idea" is the request, not the idea (the team, 20 Dec: the validation ran on those words).
+    from app.modules.agent.orchestrator import _generic_ask
+    if said.get("description") and _generic_ask(said["description"]):
+        said.pop("description")
     from app.modules.agent.understanding import number_of
     for key in ("price", "cost", "monthly_sales", "capacity", "fixed_costs"):
         if key in said:
@@ -84,7 +88,7 @@ async def _save_idea(orch, business_id: str, args: dict) -> dict:
             else:
                 said[key] = number
     if not said:
-        return {"saved": False, "note": "nothing to save: ask what the idea is"}
+        return {"saved": False, "note": "nothing to save: the owner has not said what the idea is yet. Ask them in one short question what the idea is."}
     saved_idea = (((data.get("quick_check_answers") or {}).get("test_idea") or {}).get("answers") or {})
     held = dict(saved_idea) if saved_idea.get("description") else first_value.known_answers("test_idea", data) or {}
     new_idea = bool(said.get("description")) and (not saved_idea.get("description") or args.get("new_idea") is True)
@@ -120,6 +124,10 @@ async def _business_plan(orch, user: dict, business_id: str, args: dict) -> dict
 
 async def _idea_validation(user: dict, business_id: str, args: dict, locale: str | None, known: dict) -> dict:
     from app.modules.agent.router import _validate_idea
+    from app.modules.agent.orchestrator import _generic_ask
+    idea = str((((known.get("quick_check_answers") or {}).get("test_idea") or {}).get("answers") or {}).get("description") or "")
+    if idea and _generic_ask(idea):
+        return {"saved": False, "note": "the saved idea is only the request words, not an idea: ask what the idea is, then save_idea"}
     text = "Start the idea validation" if args.get("start") else "Run the idea validation"
     got = await _validate_idea(user, SimpleNamespace(text=text, business_id=business_id, locale=locale), known)
     return {"final": got} if got else {"saved": False, "note": "there is no idea saved yet: ask what the idea is, then save_idea"}

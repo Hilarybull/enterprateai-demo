@@ -23,6 +23,8 @@ const approvalSnapshot = card => card.approval_token || JSON.stringify([card.dra
 const draftPath = (subject, draft) => draft.path || (subject.profile_definition?.sections || []).flatMap(s => s.fields || [])
   .find(field => normalized(field.label) === normalized(draft.label) || normalized(field.key.split(".").at(-1)) === normalized(draft.label))?.key;
 
+const FOLDED = 3;
+
 export default function ReadinessTasks({ item: initialItem, businessId, busy, onSend, onUpdated, onResponse }) {
   const [hydrated, setHydratedState] = useState(null);
   const setHydrated = card => setHydratedState(previous => previous?.revision && card?.revision && card.revision < previous.revision ? previous : card);
@@ -45,6 +47,8 @@ export default function ReadinessTasks({ item: initialItem, businessId, busy, on
   }, [businessId, initialItem.case_id, initialItem.topic, initialItem.revision]);
   const keyFor = (target, draft = false) => draft ? `draft:${target.path || target.label}` : `step:${target.code || target.title}`;
   const [editor, setEditor] = useState(null);
+  // A long list is folded: the first few items, the rest one tap away (the team, 20 Dec: 16 items in the chat was overwhelming)
+  const [showAll, setShowAll] = useState(false);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
@@ -366,7 +370,7 @@ export default function ReadinessTasks({ item: initialItem, businessId, busy, on
         </div>
       </article>)}
     </div>}
-    {!!item.items?.length && <ol className="space-y-3">{item.items.map((step, i) => <li key={i} className={cardStyle}>
+    {!!item.items?.length && <ol className="space-y-3">{item.items.slice(0, showAll ? item.items.length : FOLDED).map((step, i) => <li key={i} className={cardStyle}>
       <div className={headerStyle}><h4 className="break-words font-semibold text-slate-900">{i + 1}. {step.title}</h4></div>
       {step.detail && <p className={bodyStyle}>{step.detail}</p>}
       {step.has_values && step.values?.length > 0 && <div className="space-y-2 px-4 pb-3 text-sm text-slate-700" aria-label="Available information">
@@ -387,6 +391,7 @@ export default function ReadinessTasks({ item: initialItem, businessId, busy, on
         {(drafting === i || drafting === keyFor(step)) && <><ThinkingProgress label="Working on this item…" /><ActionButton type="button" className={button} onClick={() => draftController.current?.abort()}>Stop drafting</ActionButton></>}
       </div>
     </li>)}</ol>}
+    {item.items?.length > FOLDED && <ActionButton type="button" aria-expanded={showAll} onClick={() => setShowAll(v => !v)} className={button}>{showAll ? "Show fewer" : `Show all ${item.items.length} items`}</ActionButton>}
     {(!!item.drafts?.length || !!approvableSteps.length || approvalUnchanged) && <div className="border-t border-slate-200 pt-4">
       <ActionButton type="button" disabled={locked || approvalUnchanged || (!item.drafts?.length && !approvableSteps.length)} onClick={adoptAll} className={primary}>{saving ? "Saving…" : "Adopt and approve all"}</ActionButton>
       {approvalUnchanged && <p role="status" className="mt-2 text-sm text-emerald-700">Approval saved.</p>}

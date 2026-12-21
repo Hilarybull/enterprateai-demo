@@ -1578,6 +1578,11 @@ class Orchestrator:
             if wf.workflow_key in ("idea_validation", "market_size", "business_plan_draft", "sales_letter_draft") \
                     and (state.get("understood") or {}).get("by") == "model" and read.get("value"):
                 state["idea_from_message"] = True
+        if wf.workflow_key in ("idea_validation", "market_size", "business_plan_draft", "sales_letter_draft") \
+                and state["answers"].get("description") and _generic_ask(state["answers"].get("description")):
+            # "Want to validate an idea" is the request, never the idea (the team, 20 Dec): the task asks for it instead
+            state["answers"].pop("description", None)
+            state.pop("idea_from_message", None)
         for k in ("enquiry_id", "quote_id", "invoice_id", "classification", "rfq_id"):
             if params.get(k):
                 state[k] = params[k]

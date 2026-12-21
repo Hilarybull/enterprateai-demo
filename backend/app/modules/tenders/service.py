@@ -509,6 +509,6 @@ def conversation_filters(brief, query=None, stage=None):
     if not isinstance(query, str):
         query = brief
     query = re.sub(r"\b(?:what['’]s|at the moment|right now)\b", " ", query, flags=re.I)
-    query = re.sub(r"\b(?:show|find|search|browse|list|get|me|any|the|for|in|uk|public|open|tenders?|opportunities|notices|closed|award(?:ed|s)?|contracts?|planning|all|what|which|are|is|there|available|now|today|currently|current|latest|please|can|could|you|do|we|have|a|an|stages|statuses|smes?|suitable)\b",
+    query = re.sub(r"\b(?:show|find|search|browse|list|get|me|any|the|for|in|uk|public|open|tenders?|opportunities|notices|closed|award(?:ed|s)?|contracts?|planning|all|what|which|are|is|there|available|now|today|currently|current|latest|please|can|could|you|do|we|have|a|an|stages|statuses|smes?|suitable|i|us|my|our|to|on|of|with|apply|applying|bid|bidding|win|this|that|chat|here|view|see|give|tell|about|of them|every|everything)\b",
                    " ", query, flags=re.I)
     return " ".join(re.findall(r"[\w-]+", query))[:150], stage

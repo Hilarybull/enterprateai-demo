@@ -187,13 +187,32 @@ def is_status_question(text: str) -> bool:
     return bool(_STATUS.search(str(text or "")))
 
 
+# The team, 20 Dec: "there are proposal requests on the marketplace" started a new proposal ("Which customer is it for?").
+# Talk about requests, tenders or the Marketplace is the owner asking to look, unless they ask for a document to be made.
+_MARKET_LOOK = re.compile(r"\b(?:market\s?place|tenders?|rfqs?|rfps?|(?:proposal|quotation|quote)\s+requests?|requests?\s+for\s+(?:proposals?|quot\w*|tenders?)|"
+                          r"open\s+(?:proposals?|requests?|opportunit\w+|contracts?)|(?:jobs?|work|contracts?)\s+(?:i|we)\s+can\s+(?:bid|apply|tender))\b", re.I)
+_MAKE_ONE = re.compile(r"\b(?:draft|write|create|prepare|make|send|submit|respond|reply|answer|bid on|apply (?:for|to)|"
+                       r"list|unlist|delist|publish|unpublish|update|edit|change|add|remove|set up|hide)\b", re.I)
+
+
+def is_marketplace_look(text: str) -> bool:
+    """ "there are proposal requests on the marketplace", "what tenders can I apply for?", "any open RFQs?" """
+    t = str(text or "")
+    return bool(_MARKET_LOOK.search(t)) and not _MAKE_ONE.search(re.sub(r"\b(?:can|could) (?:i|we) (?:apply|bid)\b", "", t, flags=re.I))
+
+
+def asks_to_look(text: str) -> bool:
+    """Asking about work in hand or what is on the Marketplace: looked up and answered, never started as a new task."""
+    return is_status_question(text) or is_marketplace_look(text)
+
+
 def rule_capability(text: str, supported: list[str]) -> str | None:
     """The capability the fixed rules give for a request to act, without any model. None for a
     question, or when no rule fits."""
     body = (text or "").strip()
     from app.modules.agent.goals import _typos_fixed
     body = _typos_fixed(body)      # "create an invocie" read as meant, on every Agent surface (the owner, 24 Oct)
-    if not body or is_status_question(body):
+    if not body or asks_to_look(body):
         return None
     if _QUESTION.search(body) and not _ACTION.search(body) and not re.search(r"\bwhat (happens )?if\b|\bwhat happens to\b.{1,40}\bif\b", body, re.I):
         # A4: a question is answered, not acted on, unless a task exists to answer exactly that question (which of my
