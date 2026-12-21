@@ -206,14 +206,25 @@ async def paid_reply(orch, user: dict, call):
     return res
 
 
+def today_said(now) -> str:
+    """Today's date for a model prompt, in words, with what it means for the dates it suggests (the team's retest, 21 Dec:
+    "opening next month", "maybe the 15th" was taken as 15 December, already gone, and the model said it couldn't be sure
+    of today's date)."""
+    d = now.date() if hasattr(now, "date") else now
+    return (f"{d.strftime('%A')} {d.day} {d.strftime('%B %Y')}. Any date you suggest or repeat back must be after today; "
+            f"read 'next month', 'the 15th' and the like from today.")
+
+
 def with_next_step(say: str, case: dict | None, actions: list[dict] | None = None) -> str:
     """The reply ends by recommending what to do next, conversationally, and offering to do it (the owner, 31 Oct: "the agent
     should suggest or recommend the next step conversationally", "we want to sell"): the case's own next action, unless the
     reply already suggests one or asks something."""
-    if not case or re.search(r"(?:Next step:|I'd (?:start|suggest)|Want me to)", say) or str(say).rstrip().endswith("?"):
+    # Never after a question anywhere in the reply, and never a step the reply already gives (the team's retest, 21 Dec: the
+    # same "I'd start with this: check the amount and date..." added to four replies in a row, twice in one, after a question)
+    if not case or re.search(r"(?:Next step:|I'd (?:start|suggest)|Want me to)", say) or "?" in str(say):
         return say
     nxt = str(((case.get("summary") or {}).get("next_action") or {}).get("title") or "").strip().rstrip(".")
-    if not nxt:
+    if not nxt or nxt.lower()[:40] in str(say).lower():
         return say
     # The offer as the "N things to do" reply makes it, only when its button is there to press
     can = any(str(a.get("label") or "").strip().lower() in ("do all for me", "draft the rest", "go ahead") for a in actions or [])
@@ -476,7 +487,7 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
     from app.modules.agent import draft_review
     from app.modules.readiness import rules as _rules
     waiting = await approvals_waiting(orch, business_id)
-    prompt = json.dumps({"TODAY": now.date().isoformat(), "CASE": _figures(case), "RECORDS": records_of(data), "DRAFTS": draft_review.view(_rules.FUNDING, (case or {}).get("data") or {}) if case else [],
+    prompt = json.dumps({"TODAY": today_said(now), "CASE": _figures(case), "RECORDS": records_of(data), "DRAFTS": draft_review.view(_rules.FUNDING, (case or {}).get("data") or {}) if case else [],
                          "WAITING": waiting, "TURNS": turns, "MESSAGE": str(text)[:2000]}, ensure_ascii=False, default=str)
     try:
         res = await asyncio.wait_for(paid_reply(orch, user, lambda: llm.generate_text(system=_SYSTEM, prompt=prompt, feature="agent_conversation", max_tokens=500)), MODEL_SECONDS)

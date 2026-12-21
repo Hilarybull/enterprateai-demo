@@ -445,6 +445,11 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     const words = (s) => new Set(String(s).toLowerCase().replace(/[’‘']/g, "").split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w)));
     const said = words(text);
     const byValue = opts.find((o) => said.has(String(o.value).toLowerCase()));
+    // Everyday words for a choice (the team's retest, 21 Dec: "just for me" to "Who will read it?" was answered "Pick one: ...")
+    const MEANS = { planning: /\b(me|myself|us|ourselves|own|internal|team|plan(ning)?)\b/i, lender: /\b(bank|loan|lender|borrow)\b/i,
+      investors: /\b(investors?|investment|raise|vc|angel)\b/i, partners: /\b(partners?|suppliers?)\b/i };
+    const meant = opts.filter((o) => MEANS[o.value]?.test(text));
+    if (meant.length === 1) return meant[0];
     const scored = opts.map((o) => ({ o, n: [...words(o.label)].filter((w) => said.has(w)).length })).sort((x, y) => y.n - x.n);
     if (scored[0]?.n > 0 && scored[0].n > (scored[1]?.n ?? 0)) return scored[0].o;
     return byValue || null;
@@ -596,6 +601,8 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
       const opts = f.options || [];
       const hit = opts.find((o) => String(o.label).toLowerCase() === low) || opts.find((o) => String(o.label).toLowerCase().startsWith(low) || low.includes(String(o.label).toLowerCase()))
         || (f.type === "choice" ? choiceMeant(opts, t) : null);
+      // Only a form whose "new" choice asks for a description takes one; a question is never saved as the idea
+      const describe = f.type === "choice" && opts.some((o) => o.value === "new") ? a.fields.find((x) => x.show_if?.[f.key] === "new" && x.type === "textarea") : null;
       if (hit) value = hit.value;
       else if (f.type === "customer") {
         value = "new";
@@ -605,7 +612,13 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
           a.values.customer_name = name;
           a.filled.add("customer_name");
         }
-      } else { say(`Pick one: ${opts.map((o) => o.label).join(", ")}.`, chipsFor(f, a.values)); return; }
+      } else if (describe && !/\?\s*$/.test(t) && !/^(?:what|which|why|how|who|when|where|can|could|do|does|is|are|should|i (?:don'?t|do not|am not)|i'?m not|not sure)\b/i.test(t) && t.split(/\s+/).filter(Boolean).length >= 3) {
+        // "Which idea?" answered with the idea itself (the team's retest, 21 Dec: "home cooked west african meals delivered to
+        // office workers in manchester"): it is the new one, and its description is what was typed
+        value = "new";
+        a.values[describe.key] = t;
+        a.filled.add(describe.key);
+      } else { say("I didn't catch which one. Choose one of these:", chipsFor(f, a.values)); return; }
     } else if (f.type === "checkbox") value = /^(yes|y|ok|sure|save)/i.test(t);
     else if (f.type === "date") {
       const m = /in (\d+) days?/i.exec(t);
@@ -740,7 +753,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     const picked = options.find((o) => String(o.label).toLowerCase() === t || String(o.value).toLowerCase() === t)
       || options.find((o) => String(o.label).toLowerCase().startsWith(t) || t.includes(String(o.label).toLowerCase().split(/[,:]/)[0]));
     if (options.length && !picked) {
-      setMessages((prev) => [...prev, mine(text), { role: "assistant", at: new Date().toISOString(), content: `Pick one: ${options.map((o) => o.label).join(", ")}.`,
+      setMessages((prev) => [...prev, mine(text), { role: "assistant", at: new Date().toISOString(), content: "I didn't catch which one. Choose one of these:",
         prompts: options.map((o) => ({ label: o.label, prompt: o.label })) }]);
       return;
     }
@@ -1062,7 +1075,9 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
         content: n ? "Here's what's waiting for your approval." : "Nothing is waiting for your approval right now.", cards: n ? [{ type: "approvals" }] : [] }]);
       return;
     }
-    if (!taskAsk.current && risk && /\b(?:customer |concentration )?risk\b/i.test(question) && /\b(?:show|see|what|my|the)\b/i.test(question)) {
+    // A plain "what's my biggest risk?" part-way through a conversation is about what is being discussed: the Agent answers it
+    // (the retest, 21 Dec: asked about a new idea, answered with a customer's share of revenue)
+    if (!taskAsk.current && risk && (/\b(?:customer|client|concentration)\b/i.test(question) || !messages.some((m) => m.role === "user")) && /\b(?:customer |concentration )?risk\b/i.test(question) && /\b(?:show|see|what|my|the)\b/i.test(question)) {
       setInput("");
       setMessages((prev) => [...prev, mine(question), { role: "assistant", at: new Date().toISOString(),
         content: `${risk.customer} makes up ${Number(risk.share).toFixed(1)}% of your customer revenue. That's a concentration risk.`, cards: [{ type: "risk" }] }]);

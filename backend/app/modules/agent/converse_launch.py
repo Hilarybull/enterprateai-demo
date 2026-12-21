@@ -402,7 +402,8 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
     view = [_plan_view(p) for p in plans]
     from app.modules.agent import draft_review
     waiting = await approvals_waiting(orch, business_id)
-    prompt = json.dumps({"PLANS": view, "ON": on, "DRAFTS": draft_review.view(rules.LAUNCH, (by_id[on].get("data") or {})) if on else [], "WAITING": waiting, "research": _research.research_state(data, "launch") if plans else None, "TURNS": turns,
+    from app.modules.agent.converse import today_said
+    prompt = json.dumps({"TODAY": today_said(now), "PLANS": view, "ON": on, "DRAFTS": draft_review.view(rules.LAUNCH, (by_id[on].get("data") or {})) if on else [], "WAITING": waiting, "research": _research.research_state(data, "launch") if plans else None, "TURNS": turns,
                          "MESSAGE": str(text)[:2000]}, ensure_ascii=False, default=str)
     got = forced
     new_plan_said = bool(on_page and _NEW_PLAN.search(str(text)) and rich)
@@ -519,7 +520,11 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         scores = [((p.get("summary") or {}).get("score")) for p in plans]
         listed = "; ".join(f"{n} ({round(sc)}/100)" if isinstance(sc, (int, float)) else n for n, sc in zip(named, scores))
         say = f"You have {len(plans)} launch plans: {listed}. Which one shall I look at? Or tell me what you want to launch next."
-        actions = [{"label": n[:40], "kind": "explain", "prompt": f"How ready is my {n} launch?"} for n in named[:4]]
+        # Each button says which plan it is: two long names cut to the same words get their score (the team's retest, 21 Dec:
+        # two buttons both read "Gas Safe registered plumbing and boiler")
+        short = [n if len(n) <= 40 else n[:37].rstrip() + "..." for n in named]
+        labels = [f"{s[:30].rstrip()} ({round(sc)}/100)" if short.count(s) > 1 and isinstance(sc, (int, float)) else s for s, sc in zip(short, scores)]
+        actions = [{"label": lab, "kind": "explain", "prompt": f"How ready is my {n} launch?"} for lab, n in zip(labels[:4], named[:4])]
     from app.modules.agent.converse import _ASKS_READY, launch_ask, offer_things_left, suggested, with_do_all
     if not (not plan and len(plans) > 1 and not new):
         actions = with_do_all(actions, bool(plan) and not done)

@@ -1352,7 +1352,9 @@ async def _submit_request(body: AgentRequestIn, user: dict):
         in_idea = converse.in_conversation(known, user["id"], clock, "idea")
         active_check = next((name for name in converse_check.GOALS
                              if converse.in_conversation(known, user["id"], clock, name)), None)
-        topic = ("funding" if converse.wants_funding(body.text) else "idea" if converse_idea.wants_idea(body.text) else
+        from app.modules.agent import coordinator as _coordinator
+        own_risk = None if body.page else _coordinator.topic_risk(body.text, known, user["id"], clock)
+        topic = (own_risk if own_risk else "funding" if converse.wants_funding(body.text) else "idea" if converse_idea.wants_idea(body.text) else
                  "idea" if in_idea and converse_launch.wants_launch(body.text) and not re.search(r"\b(?:new|another|second)\b", body.text, re.I) else
                  "launch" if converse_launch.wants_launch(body.text) else
                  check_topics.get(resolved) if resolved in check_topics else
@@ -1552,6 +1554,15 @@ def _offer_tasks(text: str) -> list[tuple[str, str]]:
     return [(cap, title) for n, cap, title in scored[:3] if n]
 
 
+def _no_answer(exc: Exception | None = None) -> dict:
+    """No reply could be written. Never charged (the team's retest, 21 Dec: "Nothing was charged" while 2 credits went: the
+    reply's held chat credit was kept because this read as an answer), and honest about why when the AI service is down."""
+    from app.modules.agent.chat_agent import _provider_unavailable
+    message = (_provider_unavailable(exc) if exc is not None else None) or \
+        "I couldn't write an answer just now. Nothing was charged; please ask again."
+    return {"kind": "answer", "credit_free": True, "message": message}
+
+
 async def _converse(user: dict, body: AgentRequestIn) -> dict:
     """No task fits and the records don't answer it directly: the Agent answers in writing, from
     this business's labelled, plan-masked records and the conversation so far. This is the one
@@ -1588,10 +1599,10 @@ async def _converse(user: dict, body: AgentRequestIn) -> dict:
                     "message": "Written answers aren't available right now because their price isn't set up. Nothing was charged; please tell support."}
         if e.status_code in (403, 404):
             raise
-        return {"kind": "answer", "message": "I couldn't write an answer just now. Nothing was charged; please ask again."}
-    except Exception:      # noqa: BLE001 - the model or its provider failed: the held credits were released
+        return _no_answer(e)
+    except Exception as exc:      # noqa: BLE001 - the model or its provider failed: the held credits were released
         logger.warning("agent written answer failed", exc_info=True)
-        return {"kind": "answer", "message": "I couldn't write an answer just now. Nothing was charged; please ask again."}
+        return _no_answer(exc)
     action = getattr(out, "action", None)
     if action:
         # E2: asked for something done: the task that does it runs, at its own price; the chat said nothing and cost nothing.

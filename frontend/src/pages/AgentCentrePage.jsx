@@ -540,14 +540,14 @@ export default function AgentCentrePage() {
       const out = [];
       const fc = open(f)[0];
       if (fc) out.push({ key: "funding", id: fc.id, kind: "funding", title: "Funding readiness", score: fc.summary?.score ?? null,
-        detail: `${fc.title || "Your funding case"}.${fc.summary?.next_action?.title ? ` Next: ${fc.summary.next_action.title}.` : things(fc.summary?.open_actions)}`, to: `/funding/${fc.id}?tab=assistant` });
+        detail: `${fc.title || "Your funding case"}.${fc.summary?.next_action?.title ? ` Next: ${String(fc.summary.next_action.title).replace(/\.+$/, "")}.` : things(fc.summary?.open_actions)}`, to: `/funding/${fc.id}?tab=assistant` });
       const idea = i?.idea;
       if (idea && Object.keys(idea.answers || {}).length) {
         const sc = typeof idea.score_out_of_100 === "number" ? idea.score_out_of_100 : idea.partial_score;
         out.push({ key: "idea", kind: "idea", title: "Idea validation", score: sc ?? null, detail: `${idea.answers.description || "Your idea"}.${idea.weaknesses?.[0] ? ` ${idea.weaknesses[0]}.` : ""}`, to: "/check/idea?tab=assistant" });
       }
       const lp = open(l)[0];
-      if (lp) out.push({ key: "launch", id: lp.id, kind: "launch", title: "Launch readiness", score: lp.summary?.score ?? null, detail: `${lp.title || "Your launch"}.${lp.summary?.next_action?.title ? ` Next: ${lp.summary.next_action.title}.` : things(lp.summary?.open_actions)}`, to: `/launch/${lp.id}?tab=assistant` });
+      if (lp) out.push({ key: "launch", id: lp.id, kind: "launch", title: "Launch readiness", score: lp.summary?.score ?? null, detail: `${lp.title || "Your launch"}.${lp.summary?.next_action?.title ? ` Next: ${String(lp.summary.next_action.title).replace(/\.+$/, "")}.` : things(lp.summary?.open_actions)}`, to: `/launch/${lp.id}?tab=assistant` });
       setWork((previous) => {
         const failedKinds = [f === null && "funding", l === null && "launch", i === null && "idea"].filter(Boolean);
         const retained = previous.filter((item) => failedKinds.includes(item.key));

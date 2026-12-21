@@ -63,7 +63,9 @@ it("an answer that fits no supplier option is asked again, with the options", as
   await act(async () => { render(<BusinessAssistant />); });
   await say("create an invoice");
   for (const t of ["Melisa", "Later", "3 x Biscuits @2000", "That's all", "200", "maybe"]) await say(t);
-  expect(document.body.textContent).toMatch(/Pick one: Own costs — no supplier bill, I'll link a supplier later\./);
+  // Asked again in one short line, with the options as buttons (the team's retest, 21 Dec: never a run-on "Pick one:" list)
+  expect(document.body.textContent).toMatch(/I didn't catch which one\. Choose one of these:/);
+  expect(document.body.textContent).toMatch(/Own costs/);
   expect(calls.filter((c) => /\/input$/.test(c.path))).toHaveLength(1);
   await say("I'll sort the supplier later");
   expect(document.body.textContent).toMatch(/is ready\. It's in Needs Approval\./);

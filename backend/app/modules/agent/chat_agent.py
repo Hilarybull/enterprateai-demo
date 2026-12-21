@@ -621,11 +621,13 @@ def _tidy(say: str) -> str:
 
 def _provider_unavailable(exc: Exception) -> str | None:
     """Turn a known provider quota failure into a useful reply instead of retrying the same empty account."""
-    text = str(exc).lower()
-    if "insufficient_quota" in text or "credit_balance_exhausted" in text or "you have no credits remaining" in text:
-        return ("The OpenAI API account used by this local Agent has no API credits remaining. "
-                "EnterprateAI credits are separate. Add API credits to that OpenAI account or configure another AI provider, "
-                "then try again. Nothing was changed.")
+    text = f"{type(exc).__name__} {exc} {getattr(exc, 'status_code', '')}".lower()
+    # The team's retest (21 Dec): from 09:48 every Claude call was refused at once and the owner was told to "ask again"
+    # a dozen times. A provider that is out of credit, over its limit or overloaded won't answer a retry a second later.
+    if re.search(r"insufficient_quota|credit_balance|credit balance is too low|no credits remaining|billing|spend(?:ing)? limit"
+                 r"|usage limit|ratelimiterror|rate_limit|\b429\b|overloaded|\b529\b", text):
+        return ("The AI service that writes my replies isn't available right now, so I couldn't finish this reply. "
+                "You weren't charged for it. Please try again in a few minutes.")
     return None
 
 
@@ -652,6 +654,10 @@ async def turn(orch, user: dict, body, known: dict) -> dict | str | None:
     from app.modules.agent.converse import OutOfCredits, paid_reply
     business_id = body.business_id
     turns = conductor._thread(known, user["id"])
+    if hasattr(body, "model_fields_set") and "history" in body.model_fields_set and getattr(body, "history", None) == []:
+        # A new chat starts a new thread (the team's retest, 21 Dec: "hi" in a fresh chat got "We can pick up where we left
+        # off", the last chat's open question read as this one's). The business's records and saved cases still apply.
+        turns = []
     text = str(body.text or "").strip()[:2000]
     if re.search(r"\b(funding|launch) pack\b",text,re.I) and not re.search(r"\b(?:cancel|stop|reject|delete|don't|do not|not yet|later)\b",text,re.I):
         topic = "launch" if re.search(r"\blaunch pack\b",text,re.I) else "funding"
@@ -724,6 +730,8 @@ async def turn(orch, user: dict, body, known: dict) -> dict | str | None:
     context = conductor._context(known)
     # What needs the owner, most urgent first: the Agent raises it, so it is proactive rather than only answering (attention.py)
     from app.modules.agent import attention, facts as business_facts
+    from app.modules.agent.converse import today_said
+    context["today"] = today_said(orch.rt.clock())
     context["attention"] = attention.for_model(await attention.for_owner(orch, user, business_id, known))
     # The business's own figures, worked out in code from every record now: what the Agent quotes (facts.py)
     try:
@@ -817,7 +825,7 @@ async def turn(orch, user: dict, body, known: dict) -> dict | str | None:
             if unavailable:
                 # Returning a reply prevents the router from calling the same exhausted provider
                 # again through the legacy chat fallback.
-                return {"kind": "answer", "conversational": True, "message": unavailable, "actions": []}
+                return {"kind": "answer", "conversational": True, "credit_free": True, "message": unavailable, "actions": []}
             # No second model loop (the team's rule): the coordinator's own planner, which needs no model, answers what it can place
             fallback = await _without_model(orch, user, body, known, text)
             if fallback:

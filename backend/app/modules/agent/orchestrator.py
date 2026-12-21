@@ -1295,8 +1295,10 @@ class Orchestrator:
         """Before an idea's check: which idea, the business's own offer, one of its launches, or a new one described here."""
         name, launches = await self._launch_options(req.business_id)
         options = [{"value": "business", "label": f"What {name} offers now"}, *launches, {"value": "new", "label": "A new idea"}]
-        return {"kind": "needs_input", "message": "Happy to check an idea. Which one?", "fields": [
-            {"key": "idea_for", "label": "Which idea?", "type": "choice", "required": True, "default": "business", "options": options},
+        # No default (the team's retest, 21 Dec): the chat fills a default in without asking, so "want to validate an idea"
+        # went straight to a price for the business's own name. The owner chooses, or types the new idea.
+        return {"kind": "needs_input", "message": "Happy to check an idea. Which one? Or tell me the new idea in a sentence.", "fields": [
+            {"key": "idea_for", "label": "Which idea?", "type": "choice", "required": True, "options": options},
             {"key": "idea", "label": "Describe the new idea in a sentence or two", "type": "textarea", "required": True, "show_if": {"idea_for": "new"}}]}
 
     async def _charged_answer(self, req: AgentRequest, actor: Actor, reply: dict) -> dict:
@@ -1347,16 +1349,30 @@ class Orchestrator:
         p = req.params or {}
         fields = []
         if not p.get("plan_for") and not p.get("subject_id"):
-            name, launches = await self._launch_options(req.business_id)
-            # Something new too (the owner's QA, 23 Oct: "no new option?"): a plan for an idea not yet a launch plan
-            options = [{"value": "business", "label": f"The whole business: {name}"}, *launches, {"value": "new", "label": "Something new"}]
-            fields.append({"key": "plan_for", "label": "What is the plan for?", "type": "choice", "required": True, "default": "business", "options": options})
+            # "can you write a business plan for it", said about the idea being talked over: the plan is for that idea (the
+            # team's retest, 21 Dec: it was priced for the business's own name, the choice filled from its default)
+            data = await self.rt.business.load(req.business_id) or {}
+            idea = str((((data.get("quick_check_answers") or {}).get("test_idea") or {}).get("answers") or {}).get("description") or "").strip()
+            said = " ".join([str(req.raw_input or "")] + [str(t.get("content") or "") for t in (req.history or [])[-6:] if isinstance(t, dict)]).lower()
+            idea_words = set(re.findall(r"[a-z]{5,}", idea.lower())) - {"business", "people", "customers"}
+            about_idea = bool(idea and not _generic_ask(idea) and re.search(r"\b(?:for it|for this|for that|my idea|the idea|this idea|that idea)\b", str(req.raw_input or ""), re.I)
+                              and len([w for w in idea_words if w in said]) >= 2)
+            if about_idea:
+                req.params = p = {**p, "plan_for": "new", "idea": idea}
+            else:
+                name, launches = await self._launch_options(req.business_id)
+                # Something new too (the owner's QA, 23 Oct: "no new option?"): a plan for an idea not yet a launch plan. No
+                # default: the chat fills a default in without asking, so the owner chooses.
+                options = [{"value": "business", "label": f"The whole business: {name}"}, *launches, {"value": "new", "label": "Something new"}]
+                fields.append({"key": "plan_for", "label": "What is the plan for?", "type": "choice", "required": True, "options": options})
             fields.append({"key": "idea", "label": "What is it? A sentence or two", "type": "textarea", "required": True, "show_if": {"plan_for": "new"}})
         if not p.get("purpose"):
             fields.append({"key": "purpose", "label": "Who will read it?", "type": "choice", "required": True, "options": [
                 {"value": "investors", "label": "Investors, to raise funding"}, {"value": "lender", "label": "A bank or lender, for a loan"},
                 {"value": "partners", "label": "Partners or suppliers"}, {"value": "planning", "label": "Me and my team, to plan"}]})
         asks = len([f for f in fields if not f.get("show_if")])
+        if not asks:
+            return None      # nothing left to ask: its price next
         return {"kind": "needs_input", "message": f"Happy to draft your business plan. {'One quick question' if asks == 1 else 'Two quick questions'} so it fits.", "fields": fields}
 
     async def _open_for(self, business_id: str, workflow_key: str) -> set[str]:

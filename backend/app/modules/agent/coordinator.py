@@ -651,6 +651,19 @@ PAGE_OWNER = {"funding": "funding", "launch": "planning_launch", "idea": "planni
 
 # ── Entry from the chat ───────────────────────────────────────────────────────────────────────────────────────────────
 
+_BARE_RISK = re.compile(r"\W*(?:(?:so|and|but|ok(?:ay)?)\W+)?what(?:['’]?s| is| are)?\s+(?:(?:the|my|our|its)\s+)?(?:(?:biggest|main|key|top|greatest)\s+)?"
+                        r"risks?(?:\s+(?:here|(?:with|of|for)\s+(?:it|this|that|(?:my|the|this) (?:idea|launch))))?\W*", re.I)
+
+
+def topic_risk(text: str, known: dict, user_id: str, now) -> str | None:
+    """The open idea or launch conversation a bare "what's my biggest risk?" is about (the retest, 21 Dec: asked about a meal
+    delivery idea, answered with an existing customer's share of revenue). A risk named (customers, cash) is the records'."""
+    if not _BARE_RISK.fullmatch(str(text or "")):
+        return None
+    from app.modules.agent import converse
+    return next((t for t in ("idea", "launch") if converse.in_conversation(known, user_id, now, t)), None)
+
+
 async def maybe_handle(orch, user: dict, body, known: dict) -> dict | None:
     """The coordinator's turn for a typed message: a reply when it coordinates (several tasks, or a task only it handles),
     None when the message is one ordinary task that the specialist routes below already handle."""
@@ -664,6 +677,8 @@ async def maybe_handle(orch, user: dict, body, known: dict) -> dict | None:
     resumed = await resume(orch, user, body, known)
     if resumed:
         return resumed
+    if topic_risk(text, known, user["id"], orch.rt.clock()):
+        return None      # the idea's or the launch's own risk: its conversation answers
     plan = planner.plan(text, _today(orch), known)
     await place(orch, user, plan, known)
     if plan.multi and any(t.source == "rules" for t in plan.tasks):      # several tasks, at least one read for certain

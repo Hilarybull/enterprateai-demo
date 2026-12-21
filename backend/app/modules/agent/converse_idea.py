@@ -41,7 +41,8 @@ _SYSTEM = (
     "with its range in words (Weak, Fair, Strong or Very Strong viability). When they ask whether they are ready to launch, "
     "answer from IDEA (offer, pricing, capacity, economics, real customers) and show launch_fit; with little real demand, "
     "recommend testing it first, for example on the EnterprateAI Marketplace. RISK is what their records show about "
-    "reliance on one customer: mention it only when it matters. WAITING lists approvals waiting for them.")
+    "reliance on one customer: mention it only when it matters, and never as the idea's own risk (asked for the biggest risk, "
+    "answer from what IDEA shows is weak or unknown). WAITING lists approvals waiting for them.")
 
 
 def wants_idea(text: str) -> bool:
@@ -193,7 +194,8 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         turns = [{"role": "owner" if h.get("role") == "user" else "agent", "text": str(h.get("content") or "")[:500]} for h in history if h.get("content")][-MAX_TURNS:]
     waiting = await approvals_waiting(orch, business_id)
     risk = concentration(data)
-    prompt = json.dumps({"IDEA": view(answers, result), "RISK": risk, "WAITING": waiting, "TURNS": turns, "MESSAGE": str(text)[:2000]},
+    from app.modules.agent.converse import today_said
+    prompt = json.dumps({"TODAY": today_said(now), "IDEA": view(answers, result), "RISK": risk, "WAITING": waiting, "TURNS": turns, "MESSAGE": str(text)[:2000]},
                         ensure_ascii=False, default=str)
     try:
         res = await asyncio.wait_for(paid_reply(orch, user, lambda: llm.generate_text(system=_SYSTEM, prompt=prompt, feature="agent_conversation", max_tokens=500)), MODEL_SECONDS)

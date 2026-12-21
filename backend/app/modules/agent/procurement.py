@@ -113,7 +113,7 @@ async def run(orch, user: dict, body, known: dict, args: dict | None = None) -> 
             from app.modules.tenders import service as tenders
 
             query, stage = tenders.conversation_filters(text, args.get("query"), args.get("stage"))
-            matches_business = bool(re.search(r"\b(?:match\w*|recommend\w*|my business|our business|for me|for us|suit(?:able|ed) (?:to|for) (?:me|us)|(?:i|we) (?:can|could|should) (?:apply|bid|tender))\b", text, re.I)) \
+            matches_business = bool(re.search(r"\b(?:match\w*|recommend\w*|my business|our business|for me|for us|suit(?:able|ed) (?:to|for) (?:me|us)|(?:i|we) (?:can|could|should) (?:apply|bid|tender)|(?:can|could|should) (?:i|we) (?:apply|bid|tender))\b", text, re.I)) \
                 and not re.search(r"\ball\b", text, re.I)      # "show all open tenders" is the whole list
             matched, loose = None, False
             if matches_business and stage in {"open", "award"}:
@@ -148,7 +148,9 @@ async def run(orch, user: dict, body, known: dict, args: dict | None = None) -> 
             message = (f"None of the {label} match your business profile closely yet, so here are some of the {total} open now."
                        if loose and items else f'I found {total} {label}' + (" matching your business" if matches_business and matched else "") + ".")
             if lines:
-                message += ("\n\n" if loose else " Here are " + ("the closest matches" if matched else "some to explore") + ":\n\n") + "\n".join(lines)
+                # The count said is the count shown (the team's retest, 21 Dec: "I found 6", then five listed)
+                some = f"Here are {len(lines)} of them" if total > len(lines) else ("Here they are" if len(lines) > 1 else "Here it is")
+                message += ("\n\n" if loose else (" Here are the closest matches" if matched else f" {some}") + ":\n\n") + "\n".join(lines)
             elif matched and matched.get("profile_needed"):
                 message = "Add your industry and services to your business profile so I can match relevant tenders. You can browse available tenders in Marketplace meanwhile."
                 page = "/marketplace?tab=tenders"
