@@ -647,7 +647,7 @@ export default function AgentCentrePage() {
         <div className="mt-3 grid grid-cols-2 gap-3">
           <div><p className="text-[13px] text-slate-500">Location</p><p className="text-[14px] font-medium text-slate-900 dark:text-slate-100">{b?.location || (contextFailed ? "Unavailable" : "Not set")}</p></div>
           {/* What the figure is, said with it (the owner's QA, 27 Oct: ₦994,276 was labelled "a month") */}
-          <div><p className="text-[13px] text-slate-500">Revenue, all time</p><p className="text-[14px] font-medium text-slate-900 dark:text-slate-100" data-revenue-all-time>{ctx?.revenue ? money(ctx.revenue.all_time ?? ctx.revenue.total, ctx.revenue.currency) : contextFailed ? "Unavailable" : "Not known"}</p></div>
+          <div><p className="text-[13px] text-slate-500">Money received, all time</p><p className="text-[14px] font-medium text-slate-900 dark:text-slate-100" data-revenue-all-time>{ctx?.revenue ? money(ctx.revenue.all_time ?? ctx.revenue.total, ctx.revenue.currency) : contextFailed ? "Unavailable" : "Not known"}</p></div>
         </div>
         </>}
       </div>

@@ -221,7 +221,7 @@ export default function ReferralPage() {
                 <li>You must clearly disclose that you may earn a reward when sharing your link</li>
               </ul>
               {data?.terms?.content && (
-                <p className="mt-3 text-[11px] text-slate-400">{data.terms.content}</p>
+                <p className="mt-3 text-[11px] text-slate-400">{String(data.terms.content).replace(/\s*[—–]\s*/g, ". ")}</p>
               )}
             </div>
 

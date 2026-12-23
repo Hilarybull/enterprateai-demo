@@ -63,7 +63,14 @@ def _generic_ask(text: str | None) -> bool:
     words = re.findall(r"[a-z']+", str(text or "").lower())
     plain = {"validate", "check", "test", "my", "an", "a", "the", "idea", "business", "please", "can", "you", "i", "want", "to", "need", "help", "me", "with",
              "run", "do", "new", "validation", "is", "good", "viable", "it", "this", "how", "would", "like", "could"}
-    return len([w for w in words if w not in plain]) == 0
+    rest = [w for w in words if w not in plain]
+    if not rest:
+        return True
+    # "something with food", "some kind of tech thing": too loose to check, so the Agent asks what it is (the QA, 22 Dec: it
+    # was priced at 25 credits)
+    vague = {"something", "anything", "stuff", "thing", "things", "some", "kind", "sort", "of", "maybe", "around", "related",
+             "involving", "in", "on", "about", "or", "not", "sure", "dunno", "idk", "probably"}
+    return bool(set(rest) & {"something", "anything", "stuff", "dunno", "idk"}) and len([w for w in rest if w not in vague]) <= 1
 
 
 @dataclass
@@ -1297,7 +1304,7 @@ class Orchestrator:
         options = [{"value": "business", "label": f"What {name} offers now"}, *launches, {"value": "new", "label": "A new idea"}]
         # No default (the team's retest, 21 Dec): the chat fills a default in without asking, so "want to validate an idea"
         # went straight to a price for the business's own name. The owner chooses, or types the new idea.
-        return {"kind": "needs_input", "message": "Happy to check an idea. Which one? Or tell me the new idea in a sentence.", "fields": [
+        return {"kind": "needs_input", "message": "Happy to check an idea. Pick one below, or tell me the new idea in a sentence.", "fields": [
             {"key": "idea_for", "label": "Which idea?", "type": "choice", "required": True, "options": options},
             {"key": "idea", "label": "Describe the new idea in a sentence or two", "type": "textarea", "required": True, "show_if": {"idea_for": "new"}}]}
 

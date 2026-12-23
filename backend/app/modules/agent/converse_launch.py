@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from app.modules.agent.converse import (MAX_TURNS, MODEL_SECONDS, _BOTH, _MANNER, _ask_do_all, _figures_in, _no, _parse, _said, _start_do_all, OutOfCredits, paid_reply, with_next_step,
+from app.modules.agent.converse import (asks_left, tidy, MAX_TURNS, MODEL_SECONDS, _BOTH, _MANNER, _ask_do_all, _figures_in, _no, _parse, _said, _start_do_all, OutOfCredits, paid_reply, with_next_step,
                                         _yes, apply_drafts, approvals_waiting, asks_gaps, asks_help, cards_for, in_conversation)
 
 logger = logging.getLogger(__name__)
@@ -199,6 +199,7 @@ def _plan_view(p: dict) -> dict:
             "target_date": data.get("target_date"), "price": offer.get("price") or econ.get("price_per_unit"), "cost": econ.get("variable_cost_per_unit"),
             "score_out_of_100": summary.get("score"), "score_so_far": bool(summary.get("score_partial")), "classification": summary.get("classification"),
             "things_to_do": summary.get("open_actions"), "next": (summary.get("next_action") or {}).get("title"),
+            "open_items": summary.get("open_items"),
             "blockers": [b.get("label") for b in summary.get("blockers") or []][:3]}
     return {k: v for k, v in seen.items() if v not in (None, "", [])}
 
@@ -427,7 +428,7 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
             return None      # nothing typed to read: the scripted launch chat answers, as before
     if asks_gaps(text):
         got["show"] = [*(got.get("show") if isinstance(got.get("show"), list) else []), "result"]
-    say = " ".join(str(got.get("say") or "").split())
+    say = tidy(got.get("say"))
     if not say:
         return None
     say = say.replace("—", ", ").replace("–", " to ")      # no dashes in what the owner reads
@@ -499,7 +500,7 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         say = "Nothing has been attached or changed yet. Attach a file with the paperclip below, or tell me what to change, and I'll show you the change."
     if plan and done and _GO_AHEAD.search(str(text)):
         return await _ask_do_all(orch, user, business_id, plan, data, text, now, topic=TOPIC, keep=keep)      # saved, and now what else they asked for
-    if plan and not done and (got.get("do_all") or _RESEARCH_CLAIM.search(say) or _PRICE_SAID.search(say)):
+    if plan and not done and not asks_left(text) and (got.get("do_all") or _RESEARCH_CLAIM.search(say) or _PRICE_SAID.search(say)):
         # Research only starts with its price said and Start pressed (the owner, 28 Oct: "Let me do that for you now", nothing started)
         return await _ask_do_all(orch, user, business_id, plan, data, text, now, topic=TOPIC, keep=keep)
     to = f"/launch/{plan['id']}" if plan else None
@@ -515,7 +516,10 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
             actions.append({"label": str(b["label"]).strip()[:40], "kind": "explain", "prompt": str(b["text"]).strip()[:300]})
     if plan and not actions and done:
         actions.append({"label": "Open your launch plan", "to": to})
-    if not plan and len(plans) > 1 and not new:
+    # Only when they asked about launching without saying which plan (QA 22 Dec: the VAT threshold, the capital of France
+    # and "any closing this month?" were all answered with this list)
+    listing = not plan and len(plans) > 1 and not new and wants_launch(str(text))
+    if listing:
         named = [(p.get("data") or {}).get("name") or p.get("title") or "Launch plan" for p in plans]
         scores = [((p.get("summary") or {}).get("score")) for p in plans]
         listed = "; ".join(f"{n} ({round(sc)}/100)" if isinstance(sc, (int, float)) else n for n, sc in zip(named, scores))
@@ -526,7 +530,7 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         labels = [f"{s[:30].rstrip()} ({round(sc)}/100)" if short.count(s) > 1 and isinstance(sc, (int, float)) else s for s, sc in zip(short, scores)]
         actions = [{"label": lab, "kind": "explain", "prompt": f"How ready is my {n} launch?"} for lab, n in zip(labels[:4], named[:4])]
     from app.modules.agent.converse import _ASKS_READY, launch_ask, offer_things_left, suggested, with_do_all
-    if not (not plan and len(plans) > 1 and not new):
+    if not listing:
         actions = with_do_all(actions, bool(plan) and not done)
         if plan:
             pid = str(plan["id"])
@@ -541,13 +545,13 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
             can = not (data.get("agent_filled") or {}).get(str(pid)) and any(_en.blank(_en.get(held, k)) and k not in (held.get("agent_drafts") or {}) and k not in (held.get("rejected_drafts") or []) for k in _rs.fillable_fields("launch"))
             if can or not researched:
                 say, actions = offer_things_left(say, got, actions, researched, launch_ask(held) if researched else "", turns=turns)
-    if plan and _ASKS_READY.search(str(text)):
+    if plan and (_ASKS_READY.search(str(text)) or asks_left(text)):
         got["show"] = [*(got.get("show") if isinstance(got.get("show"), list) else []), "result"]      # the result, never only words
     from app.modules.agent.converse import asks_owner
     if not actions and not asks_owner(say):
         actions = suggested("launch", bool(plan))
     if plan and not keep:
-        say = with_next_step(say, by_id.get(str(plan["id"])) or plan, actions)
+        say = with_next_step(say, by_id.get(str(plan["id"])) or plan, actions, turns=turns)
     out = await _said(orch, user, business_id, text, say, actions, now, topic=TOPIC, keep=keep,
                       cards=cards_for(got, not turns, bool(plan), str(plan["id"]) if plan else None, before, after, bool(waiting)))
     return {**out, "changed": done, **({"case_id": str(plan["id"])} if plan else {})}

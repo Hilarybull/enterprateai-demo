@@ -39,12 +39,15 @@ export default function ReadinessTasks({ item: initialItem, businessId, busy, on
   const approvalUnchanged = item.bulk_approved === true || (approvedSnapshot || item.approval_receipt || initialItem.approval_receipt) === approvalSnapshot(item);
   useEffect(() => {
     let live = true;
-    apiRequestCached(`/businesses/${encodeURIComponent(businessId)}/agent/readiness-items/${initialItem.topic}/${encodeURIComponent(initialItem.case_id)}`)
+    // Read for this card's own score and revision, never an older copy from the page cache (the QA, 22 Dec: the reply said
+    // 78/100 and this card, read from the cache, still said 85/100)
+    const version = `?v=${encodeURIComponent(`${initialItem.revision ?? ""}-${initialItem.score ?? ""}`)}`;
+    apiRequestCached(`/businesses/${encodeURIComponent(businessId)}/agent/readiness-items/${initialItem.topic}/${encodeURIComponent(initialItem.case_id)}${version}`)
       .then(card => { if (live && card?.type === "readiness_tasks") setHydrated(card); }).catch(() => {});
     const updated=e=>{if(e.detail?.businessId===businessId && e.detail?.card?.case_id===initialItem.case_id)setHydrated(e.detail.card);};
     window.addEventListener("ea:readiness-updated",updated);
     return () => { live = false; window.removeEventListener("ea:readiness-updated",updated); };
-  }, [businessId, initialItem.case_id, initialItem.topic, initialItem.revision]);
+  }, [businessId, initialItem.case_id, initialItem.topic, initialItem.revision, initialItem.score]);
   const keyFor = (target, draft = false) => draft ? `draft:${target.path || target.label}` : `step:${target.code || target.title}`;
   const [editor, setEditor] = useState(null);
   // A long list is folded: the first few items, the rest one tap away (the team, 20 Dec: 16 items in the chat was overwhelming)

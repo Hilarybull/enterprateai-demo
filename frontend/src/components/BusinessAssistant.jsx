@@ -478,7 +478,7 @@ export default function BusinessAssistant({ actions = null, ctx = null, work = [
     // The task's own question ("What should this invoice include?") stands in only for the field it is about. Asking for
     // something else first (the new customer's email), its question is asked, never hidden behind it (the owner, 11 Nov).
     const fits = (f.type === "line_items" && /\binclude\b/i.test(a.lead)) || ((f.type === "customer" || f.key === "customer_name") && /\bwho\b/i.test(a.lead));
-    const lead = !first || !a.lead || a.lead === askFor(f) ? "" : fits ? a.lead : a.lead.replace(/[^.!?]*\?\s*/g, "").trim();
+    const lead = !first || !a.lead || a.lead === askFor(f) ? "" : fits ? a.lead : a.lead.replace(/[^.!?]*\?/g, "").replace(/\s+/g, " ").trim();      // "an idea. Which one? Or" kept as "an idea. Or" (QA 22 Dec)
     const head = lead ? `${lead} ` : "";
     const ask = fits && head.trim().endsWith("?") && !f.confirm ? "" : f.confirm ? `Is this right? ${f.label}: ${taskSummary(a, f, a.values[f.key]) || a.values[f.key]}`
       : `${askFor(f)}${!f.required && f.hint ? ` ${f.hint}` : ""}`;

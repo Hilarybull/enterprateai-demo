@@ -321,7 +321,7 @@ _OUTCOMES: list[tuple[str, re.Pattern]] = [
     ("price_offer", re.compile(r"\b(pric(e|ing) (my|our|a|the)|how much (should|to) (i )?charge|what (should|to) (i )?charge|help me price)\b", re.I)),
     ("launch", re.compile(
         r"\blaunch\w*\b"
-        r"|\b(?:start|starting|open|opening|set\s+up|setting\s+up|begin|beginning|kick\s+off|run|running)\s+(?:up\s+)?"
+        r"|\b(?:start|starting|open|opening|set\s+up|setting\s+up|begin|beginning|kick\s+off|to\s+run)\s+(?:up\s+)?"
         r"(?:(?:a|an|my|our|the|own|new|small|little|lil|tiny|local|mobile|online|proper|side)\s+){0,3}(?:[\w'&-]+\s+){0,3}"
         r"(?:business|biz|company|shop|cafe|caf\u00e9|coffee\s+shop|bakery|salon|store|restaurant|studio|gym|agency|brand|service|services|"
         r"startup|start-up|venture|firm|clinic|bar|pub|takeaway|stall|van|trade|practice|hustle|thing)\b"

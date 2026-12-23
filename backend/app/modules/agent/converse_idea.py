@@ -210,7 +210,8 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         got["do_all"] = True      # the research, chosen on its card at the price shown there
     if asks_gaps(text):
         got["show"] = [*(got.get("show") if isinstance(got.get("show"), list) else []), "viability"]
-    say = " ".join(str(got.get("say") or "").split())
+    from app.modules.agent.converse import tidy
+    say = tidy(got.get("say"))
     if not say:
         return None
     say = say.replace("—", ", ").replace("–", " to ")      # no dashes in what the owner reads
@@ -335,7 +336,7 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         actions = suggested("idea", True)
     # The Idea Validation, the main flow, always a button beside the free result: never left for the owner to know to type
     # it (the owner, 30 Oct: "most of them don't even know"). Its price is said, with Start or Not now, when it is pressed.
-    if str(answers.get("description") or "").strip() and not any(c["type"] == "choose" for c in cards):
+    if str(answers.get("description") or "").strip() and not any(c["type"] == "choose" for c in cards) and not asks_owner(say):
         actions = [VALIDATE, *[a for a in actions if not re.search(r"\bvalidat", f"{a['label']} {a['prompt']}", re.I)]][:3]
         if first and not shown:
             say = f"{say} When you're ready, Run the idea validation fills in its form from your idea and records and gives you a full result to accept, modify or reject."

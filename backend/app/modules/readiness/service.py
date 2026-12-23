@@ -3661,7 +3661,7 @@ class ReadinessService:
                # Beyond the contract, for display:
                "title": _title_now(data), "headline": (result or {}).get("headline"), "as_of": (done["data"] or {}).get("as_of") if done else None,
                "next_action": {"id": nxt["id"], "title": nxt["data"].get("title"), "section": nxt["data"].get("section")} if nxt else None,
-               "open_actions": len(actions), "missing_count": len((result or {}).get("missing") or []) if result else None,
+               "open_actions": len(actions), "open_items": [str(a["data"].get("title")) for a in actions[:6] if (a.get("data") or {}).get("title")], "missing_count": len((result or {}).get("missing") or []) if result else None,
                "blockers": [{"code": g["code"], "label": g["label"], "reason": g["reason"]} for g in (result or {}).get("gates", []) if g["state"] == "failed"],
                "execution_status": latest.get("status") if latest else None}
         # One score everywhere, from what the owner has answered (the owner, 23 Oct: "you're supposed to give some score based

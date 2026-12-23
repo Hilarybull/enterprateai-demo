@@ -39,7 +39,9 @@ _MANNER = (
     "reply with offers of help. Match length to substance: a sentence or two for simple messages, a well-organised answer when "
     "there is more to say. Clean, correct UK English in complete sentences: warm, natural and confident, with contractions; never "
     "start with Certainly, Absolutely, Great question or I understand; no artificial enthusiasm, no repeating their words back, "
-    "no dashes. The chat shows markdown: use **bold** for the key figure or decision, a numbered list for steps in order, bullets "
+    "no dashes. Two to four sentences is the rule: at most one short list, and more only when they asked for detail or steps. Never "
+    "ask a question you already asked in TURNS: if they passed over it, answer what they asked and move on. Never offer research or a "
+    "search in words; the button with its price does that. The chat shows markdown: use **bold** for the key figure or decision, a numbered list for steps in order, bullets "
     "for several separate points, and a short table only to compare items; plain paragraphs otherwise. "
     "Use plain, short action labels for all recommendations, such as Check my prices, Find suppliers and Find more customers. Explain the benefit in the reply rather than putting a long instruction on a button. Avoid jargon such as acquisition, issued, procurement and eligibility gaps. "
     "When they're frustrated, acknowledge it and help. Be honest: never invent facts, figures or results, never say something was "
@@ -215,7 +217,7 @@ def today_said(now) -> str:
             f"read 'next month', 'the 15th' and the like from today.")
 
 
-def with_next_step(say: str, case: dict | None, actions: list[dict] | None = None) -> str:
+def with_next_step(say: str, case: dict | None, actions: list[dict] | None = None, turns: list | None = None) -> str:
     """The reply ends by recommending what to do next, conversationally, and offering to do it (the owner, 31 Oct: "the agent
     should suggest or recommend the next step conversationally", "we want to sell"): the case's own next action, unless the
     reply already suggests one or asks something."""
@@ -225,6 +227,12 @@ def with_next_step(say: str, case: dict | None, actions: list[dict] | None = Non
         return say
     nxt = str(((case.get("summary") or {}).get("next_action") or {}).get("title") or "").strip().rstrip(".")
     if not nxt or nxt.lower()[:40] in str(say).lower():
+        return say
+    # Never the same step twice in a conversation, nor one the reply already covers in other words (the QA, 22 Dec: "I'd start
+    # with this: complete the monthly cash forecast" after three replies that asked for the cash in the bank)
+    key = [w for w in re.findall(r"[a-z]{4,}", nxt.lower()) if w not in ("complete", "your", "with", "this", "that", "from", "then", "each", "every")][:3]
+    earlier = " ".join(str(t.get("text") or "") for t in (turns or []) if t.get("role") != "owner").lower()
+    if nxt.lower()[:40] in earlier or "start with this" in earlier or (key and all(w in str(say).lower() for w in key)):
         return say
     # The offer as the "N things to do" reply makes it, only when its button is there to press
     can = any(str(a.get("label") or "").strip().lower() in ("do all for me", "draft the rest", "go ahead") for a in actions or [])
@@ -499,7 +507,7 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
     got = _parse(getattr(res, "text", "") or "")
     if asks_gaps(text):
         got["show"] = [*(got.get("show") if isinstance(got.get("show"), list) else []), "result"]
-    say = " ".join(str(got.get("say") or "").split())
+    say = tidy(got.get("say"))
     if not say:
         return None
     say = say.replace("—", ", ").replace("–", " to ")      # no dashes in what the owner reads
@@ -562,6 +570,10 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         elif asking_which:
             keep["pending_which"] = {"change": change}
             actions = list(_WHICH_BUTTONS)
+        elif case and not _OUTRIGHT.search(str(text)) and _replaces_saved(change, case):
+            # The QA, 22 Dec: "about 20k", answering "the same £35k?", turned a £35,000 loan into a £20,000 grant unasked
+            keep["pending_change"] = {"change": change, "replace": False}
+            say, actions = _ask_change(change, case, data), list(_APPLY_BUTTONS)
         else:      # what they said is saved straight away and said in one line (the owner, 28 Oct)
             return await _applied(orch, svc, user, business_id, case, change, bool(got.get("replace")) and bool(case), text, now, data)
     elif asking_which:
@@ -583,9 +595,9 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         say = "I couldn't update your funding case just now. Nothing was changed; please try again."
         done = []
 
-    if not done and not keep and case and _PRICE_SAID.search(say):
+    if not done and not keep and case and not asks_left(text) and _PRICE_SAID.search(say):
         return await _ask_do_all(orch, user, business_id, case, data, text, now)      # its real price, in credits (the owner, 28 Oct: "₦50,000 how?")
-    if not done and not keep and not got.get("do_all") and case and _RESEARCH_CLAIM.search(say):
+    if not done and not keep and not got.get("do_all") and case and not asks_left(text) and _RESEARCH_CLAIM.search(say):
         return await _ask_do_all(orch, user, business_id, case, data, text, now)      # the price first, then the real start
     if not done and not keep and _UPDATE_CLAIM.search(say):
         say = "Nothing has been changed yet. Tell me what you'd like to change and I'll show you the change before anything is saved."
@@ -621,7 +633,7 @@ async def turn(*, orch, user: dict, business_id: str, text: str, llm=None, now: 
         got["show"] = [*(got.get("show") if isinstance(got.get("show"), list) else []), "result"]      # the result, not words about it
     cards = cards_for(got, not turns, bool(case), str(case["id"]) if case else None, before, after, bool(waiting)) + extra_cards
     if case and not keep:
-        say = with_next_step(say, case, actions)
+        say = with_next_step(say, case, actions, turns=turns)
     if case and _SAID_SCORE.search(say):
         say = await _true_score(orch, user, business_id, say)
     out = await _said(orch, user, business_id, text, say, actions, now, keep=keep, cards=cards)
@@ -744,6 +756,28 @@ def _amount_doubt(change: dict, case: dict | None, text: str, data: dict):
             a, b = money(new, currency), money(new * f, currency)
             return f"Did you mean {a} or {b}?", [{"label": a, "kind": "explain", "prompt": f"Make it {a}"}, {"label": b, "kind": "explain", "prompt": f"Make it {b}"}]
     return None
+
+
+# Said outright: a correction ("actually make it 35k") or their own statement ("I need £60,000 for funding") is saved at once,
+# with Undo (the owner, 28 Oct). Only a bare fragment ("about 20k", "to buy tools and a van") is shown first.
+_OUTRIGHT = re.compile(r"\b(?:actually|instead|rather|make it|change (?:it|that|the|my)|update (?:it|that|the|my)|switch|now it'?s|set it"
+                       r"|i|we|i'?d|we'?d|i'?m|we'?re|i'?ve|we'?ve|my|our)\b", re.I)
+
+
+def _replaces_saved(change: dict, case: dict) -> bool:
+    """The change would overwrite something the case already holds, with a different value."""
+    held = (case.get("data") if isinstance(case.get("data"), dict) else case) or {}
+    return any(held.get(k) not in (None, "", [], {}) and not _same(held.get(k), v) for k, v in change.items() if k in _LABEL)
+
+
+def _ask_change(change: dict, case: dict, data: dict) -> str:
+    """'Change your case: amount £35,000 to £20,000, kind of funding a loan to a grant?'"""
+    from app.modules.agent import business as bz
+    held = (case.get("data") if isinstance(case.get("data"), dict) else case) or {}
+    currency = str(held.get("currency") or bz.currency_of(data) or "GBP")
+    parts = [f"{_LABEL.get(k, k).lower()} {_show(k, held.get(k), currency)} to {_show(k, v, currency)}" if held.get(k) not in (None, "", [], {})
+             else f"{_LABEL.get(k, k).lower()} {_show(k, v, currency)}" for k, v in change.items() if k in _LABEL]
+    return f"Shall I change your case: {'; '.join(parts)}?" if parts else "Shall I change your case?"
 
 
 async def _score_now(user: dict, business_id: str, before: Any) -> tuple[Any, str]:
@@ -1121,7 +1155,7 @@ _ASKS_READY = re.compile(r"\b(?:ready|readiness|score|result|where (?:do )?i sta
 def with_do_all(actions: list[dict], has_case: bool) -> list[dict]:
     """The model's own reply buttons keep "Do all for me" beside them while there is a case to work on (the owner, 29 Oct:
     "Set audience" and "Set geography" only, with 16 things to do). Never beside a choice being asked (Start, Not now, Undo)."""
-    choice = re.compile(r"\s*(?:start|not now|undo|do all|yes|no)(?!\w)", re.I)
+    choice = re.compile(r"\s*(?:start|not now|undo|do all|yes|no|apply|cancel)(?!\w)", re.I)
     if not has_case or not actions or any(a.get("to") or not a.get("prompt") for a in actions) \
             or any(choice.match(str(a.get("label") or "")) for a in actions):
         return actions
@@ -1166,6 +1200,22 @@ def launch_ask(data: dict) -> str:
     if not (data or {}).get("target_date"):
         return "When do you want to launch? A date is fine, and I'll set the milestones and review date from it."
     return ""
+
+
+def tidy(text) -> str:
+    """The model's reply with its line breaks kept (the QA, 22 Dec: numbered steps arrived as one paragraph with a stray "**"):
+    spaces inside a line squeezed, at most one blank line between paragraphs."""
+    lines = [" ".join(line.split()) for line in str(text or "").replace("\r\n", "\n").split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+_ASKS_LEFT = re.compile(r"\bwhat(?:['’]?s| is| are| else)?\s+(?:is\s+)?(?:left|remaining|outstanding|still (?:to do|missing|open))\b"
+                        r"|\bwhat (?:do|should) (?:i|we) (?:still )?(?:need to |have to )?do\b|\bwhat(?:['’]?s| is) next\b", re.I)
+
+
+def asks_left(text) -> bool:
+    """"What's left?", "what do I still need to do?": the open items, never an offer to research (the QA, 22 Dec)."""
+    return bool(_ASKS_LEFT.search(str(text or "")))
 
 
 def asks_owner(say: str) -> bool:

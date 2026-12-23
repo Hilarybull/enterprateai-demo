@@ -2541,7 +2541,9 @@ export default function MarketplaceListings({ tab = "products", query = "", onTa
     apiRequest(`/marketplace/proposal-requests?${params}`, "GET")
       .then((res) => {
         if (!alive) return;
-        const items = res.items || [];
+        // Open requests first, closed ones after them (the QA, 22 Dec: closed requests were listed first)
+        const closed = (r) => (r.deadline && new Date(r.deadline) < new Date() ? 1 : 0);
+        const items = [...(res.items || [])].sort((a, b) => closed(a) - closed(b));
         setPropRequests(items);
         setPropReqTotal(res.total || 0);
         // Auto-open apply modal when arriving via invite link (?request=<id>)
