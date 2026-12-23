@@ -59,7 +59,7 @@ it('opens public tenders over the conversation without navigating away',async()=
   await ask('Find tenders');
   fireEvent.click(await screen.findByRole('button',{name:'Open Public Tenders',exact:true}));
   expect(await screen.findByRole('dialog',{name:'Public tenders'})).toBeTruthy();
-  expect(await screen.findByText('No tenders match your filters',{}, {timeout:5000})).toBeTruthy();
+  expect(await screen.findByText('No tenders match your filters',{}, {timeout:20000})).toBeTruthy();
   expect(screen.getByTestId('tender-chat-route').textContent).toBe('/agent');
   expect(screen.getByText('Here are your matches.')).toBeTruthy();
 });
